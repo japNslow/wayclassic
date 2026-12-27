@@ -1,0 +1,73 @@
+use super::prop_service::PropEvent;
+use super::runner;
+use crate::importer::init_rc::ServiceSpec;
+use crate::store::ImageMeta;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Child;
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+
+const CORE_ALLOWLIST: &[&str] = &[
+    "servicemanager", "surfaceflinger", "zygote", "media", "drm", "installd", "keystore", "bootanim", "samsungani",
+];
+
+pub fn apply_touchwiz_props(props: &mut BTreeMap<String, String>) {
+    for (k, v) in [
+        ("ro.kernel.qemu", "1"), ("ro.debuggable", "1"), ("ro.tvout.enable", "false"),
+        ("ro.SecEDS.enable", "false"), ("ro.sf.lcd_density", "320"), ("debug.sf.nobootanimation", "0"),
+        ("ro.hardware.gralloc", "default"), ("ro.hardware.egl", "software"),
+        ("persist.sys.dalvik.vm.lib", "libdvm.so"), ("service.bootanim.exit", "0"),
+    ] {
+        props.insert(k.into(), v.into());
+    }
+}
+
+pub fn ordered_core_services(svcs: &[ServiceSpec]) -> Vec<ServiceSpec> {
+    let mut out = Vec::new();
+    for want in CORE_ALLOWLIST {
+        if *want == "bootanim" || *want == "samsungani" { continue; }
+        if let Some(s) = svcs.iter().find(|s| s.name == *want && !s.disabled) {
+            out.push(s.clone());
+        }
+    }
+    out
+}
+
+pub fn resolve_ctl_service(name: &str, svcs: &[ServiceSpec], root: &Path) -> Option<ServiceSpec> {
+    if let Some(s) = svcs.iter().find(|s| s.name == name) { return Some(s.clone()); }
+    for (alias, bin) in [("bootanim", "/system/bin/bootanimation"), ("samsungani", "/system/bin/samsungani")] {
+        if name == alias && root.join(bin.trim_start_matches('/')).is_file() {
+            return Some(ServiceSpec { name: name.into(), argv: vec![bin.into()], disabled: false, oneshot: false });
+        }
+    }
+    None
+}
+
+pub fn spawn_prop_event_loop(
+    rx: Receiver<PropEvent>, svcs: Vec<ServiceSpec>, root: PathBuf, run_dir: PathBuf,
+    meta: ImageMeta, fb_path: PathBuf, b32_sock: Option<PathBuf>, children: Arc<Mutex<Vec<(String, Child)>>>,
+) -> JoinHandle<()> {
+    thread::spawn(move || {
+        while let Ok(ev) = rx.recv() {
+            match ev {
+                PropEvent::CtlStart(name) => {
+                    if let Some(spec) = resolve_ctl_service(&name, &svcs, &root) {
+                        match runner::spawn_guest_service(&root, &run_dir, &meta, &fb_path, b32_sock.as_deref(), &spec) {
+                            Ok(ch) => { println!("  [+] ctl.start {name} (pid {})", ch.id()); children.lock().unwrap().push((name, ch)); }
+                            Err(e) => eprintln!("  [!] ctl.start {name} failed: {e}"),
+                        }
+                    }
+                }
+                PropEvent::CtlStop(name) => {
+                    let mut list = children.lock().unwrap();
+                    list.retain_mut(|(n, ch)| {
+                        if n == &name { let _ = ch.kill(); let _ = ch.wait(); println!("  [-] ctl.stop {name}"); false } else { true }
+                    });
+                }
+                PropEvent::BootCompleted => println!("  [*] sys.boot_completed=1 — Android boot complete!"),
+            }
+        }
+    })
+}

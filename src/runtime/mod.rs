@@ -4,9 +4,12 @@ pub mod binderfs;
 pub mod elf;
 pub mod fixer;
 pub mod input;
+pub mod namespace;
 pub mod overlay;
 pub mod prop_area;
+pub mod prop_service;
 pub mod runner;
+pub mod supervisor;
 
 use crate::importer::init_rc::load_services;
 use crate::importer::prop;
@@ -14,7 +17,10 @@ use crate::protocol::init_fb_file;
 use crate::store::{load_meta, ImagePaths};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Child;
+use std::process::{Child, Command};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+use std::time::Duration;
 
 fn find_asset(rel: &str) -> PathBuf {
     let local = PathBuf::from(rel);
@@ -37,20 +43,29 @@ pub fn run_vm(id: &str, dry_run: bool) -> io::Result<()> {
     let root = overlay::mount_overlay(&paths)?;
     fixer::prepare_tree(&root, &find_asset("build/guest"))?;
     let mut props = prop::load_build_prop(&root);
-    props.entry("ro.kernel.qemu".into()).or_insert_with(|| "1".into());
-    props.entry("ro.debuggable".into()).or_insert_with(|| "1".into());
-    let prop_count = prop_area::write_prop_area(&root.join("dev/__properties__"), meta.api, &props)?;
-    println!("  [+] prepared /dev/__properties__ ({prop_count} entries, api={})", meta.api);
+    supervisor::apply_touchwiz_props(&mut props);
+    let (prop_tx, prop_rx) = mpsc::channel();
+    let prop_srv = prop_service::start_prop_service(&root, meta.api, props, prop_tx)?;
+    println!("  [+] started /dev/socket/property_service + /dev/__properties__ (api={})", meta.api);
 
     let binder_dir = root.join("dev/binderfs");
     let mut b32_handle = None;
+    let mut binderd_child: Option<Child> = None;
     let b32_sock = paths.run.join("binder32.sock");
     if meta.binder_mode == "binderfs" {
         let nodes: &[&str] = if meta.api >= 26 { &["binder", "hwbinder", "vndbinder"] } else { &["binder"] };
         if let Err(e) = binderfs::setup_binderfs(&binder_dir, nodes) { eprintln!("wayclassic: binderfs note: {e}"); }
     } else {
-        b32_handle = binder32::start_binder32(&b32_sock).ok();
-        println!("  [+] started binder32 (Binder v7) at {}", b32_sock.display());
+        let binderd_bin = find_asset("build/wayclassic-binderd");
+        if binderd_bin.is_file() {
+            let _ = std::fs::remove_file(&b32_sock);
+            binderd_child = Command::new(&binderd_bin).arg(&b32_sock).spawn().ok();
+            for _ in 0..20 { if b32_sock.exists() { break; } thread::sleep(Duration::from_millis(25)); }
+            println!("  [+] started wayclassic-binderd (Binder v7) at {}", b32_sock.display());
+        } else {
+            b32_handle = binder32::start_binder32(&b32_sock).ok();
+            println!("  [+] started fallback binder32 at {}", b32_sock.display());
+        }
     }
 
     let fb_path = paths.run.join("fb0");
@@ -59,24 +74,33 @@ pub fn run_vm(id: &str, dry_run: bool) -> io::Result<()> {
     let input_srv = input::start_input_server(&input_sock, &root.join("dev/input/event0"), meta.abi == "arm64-v8a").ok();
     let display_bin = find_asset("build/wayclassic-display");
     let mut display_child = if display_bin.is_file() {
-        Some(runner::spawn_display(&display_bin, &fb_path, &input_sock, &format!("wayclassic 0.2 — {}", meta.name))?)
+        Some(runner::spawn_display(&display_bin, &fb_path, &input_sock, &format!("wayclassic 0.2.1 — {}", meta.name))?)
     } else {
         eprintln!("wayclassic: display binary missing (run `make display`)"); None
     };
 
-    let mut children: Vec<(String, Child)> = Vec::new();
-    let b32_arg = if b32_handle.is_some() { Some(b32_sock.as_path()) } else { None };
+    let all_svcs = load_services(&paths.services_file).unwrap_or_default();
+    let children: Arc<Mutex<Vec<(String, Child)>>> = Arc::new(Mutex::new(Vec::new()));
+    let b32_opt = if binderd_child.is_some() || b32_handle.is_some() { Some(b32_sock.clone()) } else { None };
+    let _ev_loop = supervisor::spawn_prop_event_loop(
+        prop_rx, all_svcs.clone(), root.clone(), paths.run.clone(), meta.clone(), fb_path.clone(), b32_opt.clone(), children.clone(),
+    );
     if !dry_run {
-        for svc in load_services(&paths.services_file).unwrap_or_default() {
-            if svc.disabled { continue; }
-            match runner::spawn_guest_service(&root, &paths.run, &meta, &fb_path, b32_arg, &svc) {
-                Ok(ch) => { println!("  [+] started {} (pid {})", svc.name, ch.id()); children.push((svc.name, ch)); }
+        for svc in supervisor::ordered_core_services(&all_svcs) {
+            match runner::spawn_guest_service(&root, &paths.run, &meta, &fb_path, b32_opt.as_deref(), &svc) {
+                Ok(ch) => { println!("  [+] started {} (pid {})", svc.name, ch.id()); children.lock().unwrap().push((svc.name.clone(), ch)); }
                 Err(e) => eprintln!("  [!] skip {}: {}", svc.name, e),
             }
+            let wait_ms = match svc.name.as_str() { "servicemanager" => 350, "surfaceflinger" => 500, _ => 100 };
+            thread::sleep(Duration::from_millis(wait_ms));
         }
     }
     if let Some(ref mut disp) = display_child { let _ = disp.wait(); }
-    for (name, mut ch) in children { let _ = ch.kill(); let _ = ch.wait(); println!("  [-] stopped {name}"); }
+    for (name, mut ch) in std::mem::take(&mut *children.lock().unwrap()) {
+        let _ = ch.kill(); let _ = ch.wait(); println!("  [-] stopped {name}");
+    }
+    prop_srv.stop();
+    if let Some(mut bd) = binderd_child { let _ = bd.kill(); let _ = bd.wait(); }
     if let Some(h) = input_srv { h.stop(); }
     if let Some(h) = b32_handle { h.stop(); }
     binderfs::teardown_binderfs(&binder_dir);

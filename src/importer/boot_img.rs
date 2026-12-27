@@ -41,8 +41,11 @@ pub fn parse_cpio(data: &[u8]) -> Vec<CpioEntry> {
 
 fn pipe_decompress(cmd: &str, args: &[&str], input: &[u8]) -> Option<Vec<u8>> {
     let mut ch = Command::new(cmd).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-    if let Some(mut stdin) = ch.stdin.take() { let _ = stdin.write_all(input); }
+    let mut stdin = ch.stdin.take()?;
+    let bytes = input.to_vec();
+    let writer = std::thread::spawn(move || { let _ = stdin.write_all(&bytes); });
     let out = ch.wait_with_output().ok()?;
+    let _ = writer.join();
     if out.stdout.len() >= 6 { Some(out.stdout) } else { None }
 }
 
@@ -60,7 +63,7 @@ pub fn extract_ramdisk(img: &[u8]) -> Option<Vec<CpioEntry>> {
     if img.len() < 64 || &img[0..8] != b"ANDROID!" { return None; }
     let u32le = |o: usize| u32::from_le_bytes(img[o..o + 4].try_into().unwrap()) as usize;
     let header_ver = u32le(40);
-    let (kernel_sz, ramdisk_sz, page_sz) = if header_ver >= 3 {
+    let (kernel_sz, ramdisk_sz, page_sz) = if (3..=8).contains(&header_ver) {
         (u32le(8), u32le(12), 4096usize)
     } else {
         let ps = u32le(36);

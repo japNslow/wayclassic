@@ -14,6 +14,8 @@ The following components in `wayclassic` were ported to Rust and adapted from **
   - Standard `ANDROID!` boot header + MediaTek `0x58881688` ramdisk header handling and `cpio` (`070701`/`070702`) extraction.
 - **Android Bionic Property Area Format** (`src/runtime/prop_area.rs`):
   - Binary `/dev/__properties__` layout (v1 `0x45434f76` for Android 2.3–7.1 and v2 `0xfc6ed0ab` for Android 8.0+).
+- **Android 4.x Property Service & Userspace Binder Daemon** (`src/runtime/prop_service.rs`, `binderd/binderd.c`, `binderd/bproto.h`):
+  - `/dev/socket/property_service` 128-byte `setprop` / `ctl.start` daemon and `SOCK_SEQPACKET` userspace Binder broker for Android 2.3–4.4 32-bit protocol v7.
 
 ## Inspiration
 

@@ -1,43 +1,77 @@
 use super::elf::{detect_file, GuestArch};
+use super::namespace;
 use crate::importer::init_rc::ServiceSpec;
 use crate::store::ImageMeta;
 use std::fs::File;
 use std::io;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::OnceLock;
 
-fn build_qemu_cmd(
-    root: &Path, meta: &ImageMeta, prog: &str, args: &[String],
+fn use_chroot() -> bool {
+    static CACHE: OnceLock<bool> = OnceLock::new();
+    *CACHE.get_or_init(namespace::unshare_supported)
+}
+
+fn collect_envs(
+    root: &Path, meta: &ImageMeta, arch: GuestArch, chroot: bool,
     fb_path: Option<&Path>, binder32_sock: Option<&Path>, extra_lib: Option<&str>,
-) -> Command {
-    let host_bin = root.join(prog.trim_start_matches('/'));
-    let arch = detect_file(&host_bin);
-    let mut cmd = Command::new(arch.qemu_bin());
-    cmd.arg("-L").arg(root).arg("-0").arg(prog);
+) -> Vec<(String, String)> {
     let ld_path = match extra_lib {
         Some(extra) => format!("{extra}:{}", arch.ld_library_path()),
         None => arch.ld_library_path().to_string(),
     };
-    cmd.arg("-E").arg(format!("BOOTCLASSPATH={}", meta.bootclasspath))
-        .arg("-E").arg("ANDROID_ROOT=/system")
-        .arg("-E").arg("ANDROID_DATA=/data")
-        .arg("-E").arg(format!("LD_LIBRARY_PATH={ld_path}"));
-    if let Some(fb) = fb_path { cmd.arg("-E").arg(format!("WAYCLASSIC_FB={}", fb.display())); }
-    if let Some(bs) = binder32_sock { cmd.arg("-E").arg(format!("WAYCLASSIC_BINDER32={}", bs.display())); }
-
+    let mut envs = vec![
+        ("BOOTCLASSPATH".into(), meta.bootclasspath.clone()),
+        ("ANDROID_ROOT".into(), "/system".into()),
+        ("ANDROID_DATA".into(), "/data".into()),
+        ("PATH".into(), "/sbin:/vendor/bin:/system/sbin:/system/bin:/system/xbin".into()),
+        ("ANDROID_ASSETS".into(), "/system/app".into()),
+        ("EXTERNAL_STORAGE".into(), "/mnt/sdcard".into()),
+        ("LD_LIBRARY_PATH".into(), ld_path),
+    ];
+    if let Some(fb) = fb_path {
+        let p = if chroot { "/dev/wc_run/fb0".into() } else { fb.display().to_string() };
+        envs.push(("WAYCLASSIC_FB".into(), p));
+    }
+    if let Some(bs) = binder32_sock {
+        let p = if chroot { "/dev/wc_run/binder32.sock".into() } else { bs.display().to_string() };
+        envs.push(("WAYCLASSIC_BINDER32".into(), p));
+    }
     let lib_dir = arch.lib_dir();
     let mut preloads = Vec::new();
-    for so in ["libwc_ashmem.so", "libwc_shim.so"] {
-        if root.join(format!("{}/{so}", lib_dir.trim_start_matches('/'))).is_file() {
-            preloads.push(format!("{lib_dir}/{so}"));
-        }
+    // Android 4.x RTLD_NEXT walks load order, so chained open()/ioctl() shims break:
+    // in binder32 mode libwc_binder32.so also handles /dev/ashmem and is the only interposer.
+    let b32 = arch != GuestArch::Arm64 && meta.binder_mode == "binder32"
+        && root.join("system/lib/libwc_binder32.so").is_file();
+    if b32 {
+        preloads.push("/system/lib/libwc_binder32.so".to_string());
+    } else if root.join(format!("{}/libwc_ashmem.so", lib_dir.trim_start_matches('/'))).is_file() {
+        preloads.push(format!("{lib_dir}/libwc_ashmem.so"));
     }
-    if arch != GuestArch::Arm64 && meta.binder_mode == "binder32"
-        && root.join("system/lib/libwc_binder32.so").is_file()
-    {
-        preloads.push("/system/lib/libwc_binder32.so".into());
+    if root.join(format!("{}/libwc_shim.so", lib_dir.trim_start_matches('/'))).is_file() {
+        preloads.push(format!("{lib_dir}/libwc_shim.so"));
     }
-    if !preloads.is_empty() { cmd.arg("-E").arg(format!("LD_PRELOAD={}", preloads.join(":"))); }
+    if !preloads.is_empty() { envs.push(("LD_PRELOAD".into(), preloads.join(":"))); }
+    if let Ok(v) = std::env::var("WC_DEBUG") { envs.push(("WC_DEBUG".into(), v)); }
+    envs
+}
+
+fn build_qemu_cmd(
+    root: &Path, run_dir: Option<&Path>, meta: &ImageMeta, prog: &str, args: &[String],
+    fb_path: Option<&Path>, binder32_sock: Option<&Path>, extra_lib: Option<&str>,
+) -> Command {
+    let host_bin = root.join(prog.trim_start_matches('/'));
+    let arch = detect_file(&host_bin);
+    let chroot = use_chroot();
+    let envs = collect_envs(root, meta, arch, chroot, fb_path, binder32_sock, extra_lib);
+    if chroot {
+        return namespace::build_chroot_command(root, run_dir, arch.qemu_bin(), &envs, prog, args);
+    }
+    let mut cmd = Command::new(arch.qemu_bin());
+    cmd.env_clear();
+    cmd.arg("-L").arg(root).arg("-0").arg(prog);
+    for (k, v) in envs { cmd.arg("-E").arg(format!("{k}={v}")); }
     cmd.arg(&host_bin).args(args);
     cmd
 }
@@ -66,7 +100,7 @@ pub fn spawn_guest_service(
     let prog = svc.argv.first().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty argv"))?;
     let log_file = File::create(log_dir.join(format!("{}.log", svc.name)))?;
     let err_file = log_file.try_clone()?;
-    let mut cmd = build_qemu_cmd(root, meta, prog, &svc.argv[1..], Some(fb_path), binder32_sock, None);
+    let mut cmd = build_qemu_cmd(root, Some(log_dir), meta, prog, &svc.argv[1..], Some(fb_path), binder32_sock, None);
     cmd.stdout(Stdio::from(log_file)).stderr(Stdio::from(err_file));
     cmd.spawn()
 }
@@ -74,7 +108,9 @@ pub fn spawn_guest_service(
 /// Run a one-shot or interactive guest command (sh, getprop, dalvikvm, pm, am) via qemu-arm / qemu-aarch64.
 pub fn run_guest_cmd(root: &Path, meta: &ImageMeta, argv: &[String], extra_lib: Option<&str>) -> io::Result<i32> {
     let prog = argv.first().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty argv"))?;
-    let mut cmd = build_qemu_cmd(root, meta, prog, &argv[1..], None, None, extra_lib);
+    let run_dir = root.parent().map(|p| p.join("run")).filter(|p| p.is_dir());
+    let b32 = run_dir.as_ref().map(|p| p.join("binder32.sock")).filter(|p| p.exists());
+    let mut cmd = build_qemu_cmd(root, run_dir.as_deref(), meta, prog, &argv[1..], None, b32.as_deref(), extra_lib);
     let st = cmd.status()?;
     Ok(st.code().unwrap_or(-1))
 }

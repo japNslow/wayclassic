@@ -15,8 +15,37 @@ pub fn prepare_tree(root: &Path, guest_build_dir: &Path) -> io::Result<()> {
     for d in BASE_DIRS {
         fs::create_dir_all(root.join(d))?;
     }
+    for log_name in ["main", "events", "radio", "system"] {
+        let f = root.join("dev/log").join(log_name);
+        if !f.exists() { let _ = fs::write(&f, b""); }
+    }
     park_vendor_hals(root)?;
+    configure_software_egl(root)?;
     install_guest_shims(root, guest_build_dir)?;
+    Ok(())
+}
+
+fn configure_software_egl(root: &Path) -> io::Result<()> {
+    let egl_dir = root.join("system/lib/egl");
+    if !egl_dir.is_dir() { return Ok(()); }
+    let parked = root.join("system/.wc-parked");
+    fs::create_dir_all(&parked)?;
+    for entry in fs::read_dir(&egl_dir)? {
+        let p = entry?.path();
+        let Some(name) = p.file_name().and_then(|n| n.to_str()) else { continue };
+        let vendor_gl = name.ends_with(".so") && name != "libGLES_android.so" && (
+            name.starts_with("libEGL_") || name.starts_with("libGLESv1_CM_") ||
+            name.starts_with("libGLESv2_") || name.starts_with("libGLES_")
+        );
+        if vendor_gl {
+            let dst = parked.join(format!("system#lib#egl#{name}"));
+            if !dst.exists() { let _ = fs::rename(&p, dst); }
+        }
+    }
+    let cfg = egl_dir.join("egl.cfg");
+    let bak = egl_dir.join("egl.cfg.rom");
+    if cfg.is_file() && !bak.exists() { let _ = fs::copy(&cfg, &bak); }
+    fs::write(&cfg, "0 0 android\n")?;
     Ok(())
 }
 

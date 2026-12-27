@@ -24,6 +24,7 @@ pub fn unsparse(src: &Path, dst: &Path) -> io::Result<()> {
     let file_hdr_sz = u16::from_le_bytes(hdr[8..10].try_into().unwrap()) as u64;
     let chunk_hdr_sz = u16::from_le_bytes(hdr[10..12].try_into().unwrap()) as u64;
     let blk_sz = u32::from_le_bytes(hdr[12..16].try_into().unwrap()) as u64;
+    let total_blks = u32::from_le_bytes(hdr[16..20].try_into().unwrap()) as u64;
     let total_chunks = u32::from_le_bytes(hdr[20..24].try_into().unwrap());
     if file_hdr_sz > 28 { inp.seek(SeekFrom::Current((file_hdr_sz - 28) as i64))?; }
 
@@ -47,6 +48,7 @@ pub fn unsparse(src: &Path, dst: &Path) -> io::Result<()> {
             other => return Err(io::Error::new(io::ErrorKind::InvalidData, format!("unknown sparse chunk 0x{other:x}"))),
         }
     }
+    if total_blks > 0 { out.set_len(total_blks * blk_sz)?; }
     out.flush()
 }
 

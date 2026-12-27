@@ -1,4 +1,4 @@
-.PHONY: all cli display guest test clean
+.PHONY: all cli display binderd guest test clean
 
 NDK ?= $(shell ls -d $(HOME)/Android/Sdk/ndk/* 2>/dev/null | sort -V | tail -n 1)
 NDK_CLANG := $(NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin/clang
@@ -7,7 +7,7 @@ ARM_FLAGS := --target=armv7a-linux-androideabi21 -march=armv7-a -mthumb -Os -fPI
 ARM64_FLAGS := --target=aarch64-linux-android21 -Os -fPIC -shared \
 	-Wl,-z,norelro -Wl,--build-id=none
 
-all: cli display guest
+all: cli display binderd guest
 
 cli:
 	cargo build --release
@@ -16,12 +16,16 @@ display:
 	@mkdir -p build
 	gcc -O2 -Wall -Wextra display/wayclassic_display.c -o build/wayclassic-display $$(pkg-config --cflags --libs sdl2)
 
+binderd:
+	@mkdir -p build
+	gcc -O2 -Wall -Wno-unused-function binderd/binderd.c -o build/wayclassic-binderd
+
 guest:
 	@mkdir -p build/guest/arm build/guest/arm64
 	@if [ -x "$(NDK_CLANG)" ]; then \
 		$(NDK_CLANG) $(ARM_FLAGS) -Wl,-soname,libwc_ashmem.so guest/wc_ashmem.c -o build/guest/arm/libwc_ashmem.so -ldl -lc && \
 		$(NDK_CLANG) $(ARM_FLAGS) -Wl,-soname,libwc_shim.so guest/wc_shim.c -o build/guest/arm/libwc_shim.so -ldl -lc && \
-		$(NDK_CLANG) $(ARM_FLAGS) -Wl,-soname,libwc_binder32.so guest/wc_binder32.c -o build/guest/arm/libwc_binder32.so -ldl -lc && \
+		$(NDK_CLANG) $(ARM_FLAGS) -Ibinderd -Wl,-soname,libwc_binder32.so guest/wc_binder32.c -o build/guest/arm/libwc_binder32.so -ldl -lc && \
 		$(NDK_CLANG) $(ARM_FLAGS) -Wl,-soname,gralloc.default.so guest/gralloc_wc.c -o build/guest/arm/gralloc.wayclassic.so -lc && \
 		$(NDK_CLANG) $(ARM64_FLAGS) -Wl,-soname,libwc_ashmem.so guest/wc_ashmem.c -o build/guest/arm64/libwc_ashmem.so -ldl -lc && \
 		$(NDK_CLANG) $(ARM64_FLAGS) -Wl,-soname,libwc_shim.so guest/wc_shim.c -o build/guest/arm64/libwc_shim.so -ldl -lc && \

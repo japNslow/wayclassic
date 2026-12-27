@@ -24,3 +24,6 @@ jobs:
 
       - name: Build SDL2 display viewer
         run: make display
+
+      - name: Build userspace binderd daemon
+        run: make binderd
