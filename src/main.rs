@@ -1,0 +1,62 @@
+use std::env;
+use std::path::Path;
+use std::process;
+use wayclassic::{doctor, importer, protocol, runtime, store};
+
+fn usage() {
+    eprintln!(
+        "wayclassic 0.1.0 — Waydroid-inspired Linux runner for classic ARM Android\n\n\
+         Usage:\n  \
+           wayclassic doctor                      Check kernel binderfs, overlayfs, qemu-arm, Intel iGPU\n  \
+           wayclassic import <rom.zip|img> [id]   Import classic Android firmware\n  \
+           wayclassic list                        List imported firmware images\n  \
+           wayclassic run <id> [--dry-run]        Start container + SDL2 display (Intel iGPU)\n  \
+           wayclassic install <id> <app.apk>      Install an APK into the guest container\n  \
+           wayclassic snapshot <id> <name>        Save an overlayfs /data snapshot\n  \
+           wayclassic restore <id> <name>         Restore a saved snapshot\n  \
+           wayclassic delete <id>                 Remove an imported image\n  \
+           wayclassic demo-display                Open SDL2 framebuffer window test on Intel iGPU"
+    );
+}
+
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.is_empty() { usage(); return; }
+    if let Err(e) = dispatch(&args) { eprintln!("error: {e}"); process::exit(1); }
+}
+
+fn dispatch(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    match args[0].as_str() {
+        "doctor" => { if !doctor::run_doctor() { process::exit(1); } Ok(()) }
+        "import" if args.len() >= 2 => {
+            let m = importer::import_firmware(Path::new(&args[1]), args.get(2).map(|s| s.as_str()))?;
+            println!("Imported '{}' -> {} (Android {} API {}, {}, binder={})", m.id, m.name, m.release, m.api, m.abi, m.binder_mode);
+            Ok(())
+        }
+        "list" => {
+            let imgs = store::list_images()?;
+            if imgs.is_empty() { println!("No images imported yet. Run: wayclassic import <rom.zip|system.img>"); }
+            for m in imgs { println!("  {:<16} Android {:<5} (API {:<2}) {:<12} {:<10} {}", m.id, m.release, m.api, m.abi, m.binder_mode, m.name); }
+            Ok(())
+        }
+        "run" if args.len() >= 2 => runtime::run_vm(&args[1], args.iter().any(|a| a == "--dry-run")).map_err(Into::into),
+        "install" if args.len() >= 3 => runtime::install_apk(&args[1], Path::new(&args[2])).map_err(Into::into),
+        "snapshot" if args.len() >= 3 => {
+            let p = runtime::overlay::create_snapshot(&store::ImagePaths::for_id(&args[1]), &args[2])?;
+            println!("Snapshot saved: {}", p.display()); Ok(())
+        }
+        "restore" if args.len() >= 3 => {
+            runtime::overlay::restore_snapshot(&store::ImagePaths::for_id(&args[1]), &args[2])?;
+            println!("Snapshot '{}' restored.", args[2]); Ok(())
+        }
+        "delete" if args.len() >= 2 => { store::delete_image(&args[1])?; println!("Deleted '{}'.", args[1]); Ok(()) }
+        "demo-display" => {
+            let fb = std::env::temp_dir().join("wayclassic-demo.fb0");
+            let sock = std::env::temp_dir().join("wayclassic-demo.sock");
+            protocol::init_fb_file(&fb, 480, 800)?;
+            let mut ch = runtime::runner::spawn_display(Path::new("build/wayclassic-display"), &fb, &sock, "wayclassic — Intel iGPU Demo")?;
+            let _ = ch.wait(); Ok(())
+        }
+        _ => { usage(); process::exit(2); }
+    }
+}

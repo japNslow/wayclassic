@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install SDL2 dev packages
+        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev pkg-config
+
+      - name: Run Rust unit tests
+        run: cargo test --verbose
+
+      - name: Build Rust CLI (release)
+        run: cargo build --release
+
+      - name: Build SDL2 display viewer
+        run: make display

@@ -1,0 +1,9 @@
+/target/
+/build/
+*.o
+*.so
+*.apk
+*.img
+*.zip
+wayclassic-display
+.DS_Store

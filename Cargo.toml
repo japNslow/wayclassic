@@ -1,0 +1,16 @@
+[package]
+name = "wayclassic"
+version = "0.1.0"
+edition = "2021"
+description = "Waydroid-inspired Linux container runner for classic ARM Android firmwares (2.3-11)"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/japNslow/wayclassic"
+
+[[bin]]
+name = "wayclassic"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
