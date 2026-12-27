@@ -15,7 +15,11 @@
 #define ASHMEM_UNPIN    0x40087708UL
 
 #ifndef __NR_memfd_create
+#if defined(__aarch64__)
+#define __NR_memfd_create 279
+#else
 #define __NR_memfd_create 385
+#endif
 #endif
 
 static int (*real_open)(const char *, int, ...) = NULL;

@@ -5,7 +5,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 typedef struct {
@@ -13,8 +15,33 @@ typedef struct {
     uint32_t version, width, height, stride, format, frame_seq, flags;
 } FbHeader;
 
+typedef struct {
+    uint32_t kind;
+    int32_t x, y;
+    uint32_t code;
+    int32_t value;
+} InputPacket;
+
+static int connect_input(const char *sock_path) {
+    if (!sock_path || !sock_path[0]) return -1;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_un sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sun_family = AF_UNIX;
+    strncpy(sa.sun_path, sock_path, sizeof(sa.sun_path) - 1);
+    if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0) { close(fd); return -1; }
+    return fd;
+}
+
+static void send_input(int fd, uint32_t kind, int32_t x, int32_t y, uint32_t code, int32_t val) {
+    if (fd < 0) return;
+    InputPacket pkt = { kind, x, y, code, val };
+    (void)write(fd, &pkt, sizeof(pkt));
+}
+
 static int run_loop(SDL_Window *win, SDL_Renderer *ren, SDL_Texture *tex,
-                    const FbHeader *hdr, const uint8_t *pixels);
+                    const FbHeader *hdr, const uint8_t *pixels, int in_fd);
 
 int main(int argc, char **argv) {
     if (argc < 2) {
@@ -22,6 +49,7 @@ int main(int argc, char **argv) {
         return 2;
     }
     const char *fb_path = argv[1];
+    const char *in_path = argc >= 3 ? argv[2] : "";
     const char *title = argc >= 4 ? argv[3] : "wayclassic";
 
     int fd = open(fb_path, O_RDONLY);
@@ -51,27 +79,50 @@ int main(int argc, char **argv) {
     SDL_Texture *tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING,
                                          (int)hdr->width, (int)hdr->height);
 
-    int rc = run_loop(win, ren, tex, hdr, map + sizeof(FbHeader));
+    int in_fd = connect_input(in_path);
+    int rc = run_loop(win, ren, tex, hdr, map + sizeof(FbHeader), in_fd);
+    if (in_fd >= 0) close(in_fd);
     SDL_DestroyTexture(tex); SDL_DestroyRenderer(ren); SDL_DestroyWindow(win); SDL_Quit();
     munmap(map, (size_t)st.st_size); close(fd);
     return rc;
 }
 
+static uint32_t map_key(SDL_Keycode sym) {
+    if (sym == SDLK_ESCAPE) return 158;  /* KEY_BACK */
+    if (sym == SDLK_HOME) return 102;    /* KEY_HOME */
+    if (sym == SDLK_F12) return 116;     /* KEY_POWER */
+    if (sym == SDLK_F2) return 139;      /* KEY_MENU */
+    return 0;
+}
+
 static int run_loop(SDL_Window *win, SDL_Renderer *ren, SDL_Texture *tex,
-                    const FbHeader *hdr, const uint8_t *pixels) {
-    (void)win;
+                    const FbHeader *hdr, const uint8_t *pixels, int in_fd) {
     SDL_RendererInfo info;
     if (SDL_GetRendererInfo(ren, &info) == 0) {
-        fprintf(stderr, "wayclassic-display: renderer=%s (%ux%u)\n", info.name, hdr->width, hdr->height);
+        fprintf(stderr, "wayclassic-display: renderer=%s (%ux%u, input=%s)\n",
+                info.name, hdr->width, hdr->height, in_fd >= 0 ? "connected" : "off");
     }
-    int running = 1;
+    int running = 1, pressed = 0;
     uint32_t last_seq = UINT32_MAX;
     while (running) {
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
+            int ww = (int)hdr->width, wh = (int)hdr->height;
+            SDL_GetWindowSize(win, &ww, &wh);
             if (ev.type == SDL_QUIT) running = 0;
-            else if (ev.type == SDL_KEYDOWN && ev.key.keysym.sym == SDLK_q && (ev.key.keysym.mod & KMOD_CTRL)) {
-                running = 0;
+            else if (ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) {
+                if (ev.type == SDL_KEYDOWN && ev.key.keysym.sym == SDLK_q && (ev.key.keysym.mod & KMOD_CTRL)) running = 0;
+                uint32_t kc = map_key(ev.key.keysym.sym);
+                if (kc) send_input(in_fd, 2, 0, 0, kc, ev.type == SDL_KEYDOWN ? 1 : 0);
+            } else if (ev.type == SDL_MOUSEBUTTONDOWN || ev.type == SDL_MOUSEBUTTONUP) {
+                pressed = (ev.type == SDL_MOUSEBUTTONDOWN);
+                int32_t gx = (int32_t)((int64_t)ev.button.x * hdr->width / (ww > 0 ? ww : 1));
+                int32_t gy = (int32_t)((int64_t)ev.button.y * hdr->height / (wh > 0 ? wh : 1));
+                send_input(in_fd, 1, gx, gy, 330, pressed);
+            } else if (ev.type == SDL_MOUSEMOTION && pressed) {
+                int32_t gx = (int32_t)((int64_t)ev.motion.x * hdr->width / (ww > 0 ? ww : 1));
+                int32_t gy = (int32_t)((int64_t)ev.motion.y * hdr->height / (wh > 0 ? wh : 1));
+                send_input(in_fd, 1, gx, gy, 330, 1);
             }
         }
         if (hdr->frame_seq != last_seq || last_seq == UINT32_MAX) {

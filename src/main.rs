@@ -5,17 +5,19 @@ use wayclassic::{doctor, importer, protocol, runtime, store};
 
 fn usage() {
     eprintln!(
-        "wayclassic 0.1.0 — Waydroid-inspired Linux runner for classic ARM Android\n\n\
+        "wayclassic 0.2.0 — Waydroid-inspired Linux runner for classic ARM32 & ARM64 Android\n\n\
          Usage:\n  \
-           wayclassic doctor                      Check kernel binderfs, overlayfs, qemu-arm, Intel iGPU\n  \
-           wayclassic import <rom.zip|img> [id]   Import classic Android firmware\n  \
-           wayclassic list                        List imported firmware images\n  \
-           wayclassic run <id> [--dry-run]        Start container + SDL2 display (Intel iGPU)\n  \
-           wayclassic install <id> <app.apk>      Install an APK into the guest container\n  \
-           wayclassic snapshot <id> <name>        Save an overlayfs /data snapshot\n  \
-           wayclassic restore <id> <name>         Restore a saved snapshot\n  \
-           wayclassic delete <id>                 Remove an imported image\n  \
-           wayclassic demo-display                Open SDL2 framebuffer window test on Intel iGPU"
+           wayclassic doctor                              Check binderfs, overlayfs, qemu-arm/aarch64, Intel iGPU\n  \
+           wayclassic import <rom.zip|img> [id]           Import CWM/TWRP/OTA ZIP or sparse/raw image\n  \
+           wayclassic list                                List imported firmware images\n  \
+           wayclassic run <id> [--dry-run]                Start container + SDL2 display (Intel iGPU)\n  \
+           wayclassic shell <id> [cmd...]                 Run Android shell/command (auto arm32/arm64)\n  \
+           wayclassic app <id> <app.apk> [class|activity] Launch 32-bit/64-bit APK or Dalvik class\n  \
+           wayclassic install <id> <app.apk>              Install APK via guest PackageManager\n  \
+           wayclassic snapshot <id> <name>                Save an overlayfs /data snapshot\n  \
+           wayclassic restore <id> <name>                 Restore a saved snapshot\n  \
+           wayclassic delete <id>                         Remove an imported image\n  \
+           wayclassic demo-display                        Open SDL2 framebuffer test on Intel iGPU"
     );
 }
 
@@ -40,6 +42,16 @@ fn dispatch(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         "run" if args.len() >= 2 => runtime::run_vm(&args[1], args.iter().any(|a| a == "--dry-run")).map_err(Into::into),
+        "shell" if args.len() >= 2 => {
+            let code = runtime::app_runner::run_shell(&args[1], &args[2..])?;
+            if code != 0 { process::exit(code); }
+            Ok(())
+        }
+        "app" if args.len() >= 3 => {
+            let code = runtime::app_runner::run_app(&args[1], Path::new(&args[2]), args.get(3).map(|s| s.as_str()))?;
+            if code != 0 { process::exit(code); }
+            Ok(())
+        }
         "install" if args.len() >= 3 => runtime::install_apk(&args[1], Path::new(&args[2])).map_err(Into::into),
         "snapshot" if args.len() >= 3 => {
             let p = runtime::overlay::create_snapshot(&store::ImagePaths::for_id(&args[1]), &args[2])?;

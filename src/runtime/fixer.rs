@@ -23,7 +23,7 @@ pub fn prepare_tree(root: &Path, guest_build_dir: &Path) -> io::Result<()> {
 fn park_vendor_hals(root: &Path) -> io::Result<()> {
     let parked = root.join("system/.wc-parked");
     fs::create_dir_all(&parked)?;
-    for rel in ["system/lib/hw", "vendor/lib/hw"] {
+    for rel in ["system/lib/hw", "vendor/lib/hw", "system/lib64/hw", "vendor/lib64/hw"] {
         let dir = root.join(rel);
         if !dir.is_dir() { continue; }
         for entry in fs::read_dir(&dir)? {
@@ -40,13 +40,21 @@ fn park_vendor_hals(root: &Path) -> io::Result<()> {
 }
 
 fn install_guest_shims(root: &Path, guest_build_dir: &Path) -> io::Result<()> {
-    let pairs = [
-        ("libwc_ashmem.so", "system/lib/libwc_ashmem.so"),
-        ("libwc_shim.so", "system/lib/libwc_shim.so"),
-        ("gralloc.wayclassic.so", "system/lib/hw/gralloc.default.so"),
+    let arm_pairs = [
+        ("arm/libwc_ashmem.so", "system/lib/libwc_ashmem.so"),
+        ("arm/libwc_shim.so", "system/lib/libwc_shim.so"),
+        ("arm/libwc_binder32.so", "system/lib/libwc_binder32.so"),
+        ("arm/gralloc.wayclassic.so", "system/lib/hw/gralloc.default.so"),
     ];
-    for (src_name, dst_rel) in pairs {
-        let src = guest_build_dir.join(src_name);
+    let arm64_pairs = [
+        ("arm64/libwc_ashmem.so", "system/lib64/libwc_ashmem.so"),
+        ("arm64/libwc_shim.so", "system/lib64/libwc_shim.so"),
+        ("arm64/gralloc.wayclassic.so", "system/lib64/hw/gralloc.default.so"),
+    ];
+    let has_64 = root.join("system/lib64").is_dir() || root.join("system/bin/linker64").is_file();
+    let iter = arm_pairs.iter().chain(if has_64 { arm64_pairs.iter() } else { [].iter() });
+    for (src_rel, dst_rel) in iter {
+        let src = guest_build_dir.join(src_rel);
         if !src.is_file() { continue; }
         let dst = root.join(dst_rel);
         if let Some(p) = dst.parent() { fs::create_dir_all(p)?; }
