@@ -1,8 +1,10 @@
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -13,6 +15,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/un.h>
+#include <ucontext.h>
 #include <unistd.h>
 #include "../binderd/bproto.h"
 
@@ -93,6 +96,23 @@ static void wc_log(const char *fmt, ...) {
     int n = vsnprintf(b, sizeof(b), fmt, ap); va_end(ap);
     if (n > 0) { ssize_t r = write(2, b, (size_t)(n < (int)sizeof(b) ? n : (int)sizeof(b) - 1)); (void)r; }
 }
+static void wc_segv(int sig, siginfo_t *si, void *uctx) {
+    ucontext_t *uc = (ucontext_t *)uctx;
+    unsigned long pc = (unsigned long)uc->uc_mcontext.arm_pc;
+    unsigned long lr = (unsigned long)uc->uc_mcontext.arm_lr;
+    Dl_info d = {0}; dladdr((void *)pc, &d);
+    wc_log("WC_CRASH sig=%d addr=%p pc=0x%lx (+0x%lx %s %s) lr=0x%lx\n",
+        sig, si->si_addr, pc, d.dli_fbase ? pc - (unsigned long)d.dli_fbase : 0UL,
+        d.dli_fname ? d.dli_fname : "?", d.dli_sname ? d.dli_sname : "?", lr);
+    _exit(128 + sig);
+}
+__attribute__((constructor)) static void wc_init_debug(void) {
+    if (getenv("WC_DEBUG")) {
+        struct sigaction sa; memset(&sa, 0, sizeof(sa));
+        sa.sa_sigaction = wc_segv; sa.sa_flags = SA_SIGINFO;
+        sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL);
+    }
+}
 static struct { uint32_t ptr; uint64_t id; } g_bufs[64];
 static uint32_t g_buf_idx = 0;
 
@@ -169,18 +189,40 @@ static int b_send_txn(int s, uint32_t cmd32, const btd32_t *t, uint32_t read_sz)
     if (t->data_size > in_pos) { memcpy(wdata + out_pos, src + in_pos, t->data_size - in_pos); out_pos += t->data_size - in_pos; }
     size_t pad_len = (out_pos + 7u) & ~7u;
     if (pad_len > out_pos) memset(wdata + out_pos, 0, pad_len - out_pos);
-    struct c_txn q = { { OP_TXN, read_sz ? F_READ : 0, read_sz, (unsigned)geteuid() },
-        cmd32 == BC_TRANSACTION32 ? BC_TRANSACTION64 : BC_REPLY64, t->target, t->code, t->flags, out_pos, (uint64_t)nobj * 8, 0 };
-    struct iovec iov[3] = { { &q, sizeof(q) }, { wdata, pad_len }, { woffs, (size_t)nobj * 8 } };
-    char cbuf[CMSG_SPACE(sizeof(fds))];
-    struct msghdr mh = { .msg_iov = iov, .msg_iovlen = 3 };
-    if (nfds > 0) {
-        mh.msg_control = cbuf; mh.msg_controllen = CMSG_SPACE((size_t)nfds * sizeof(int));
+    size_t offs_bytes = (size_t)nobj * 8;
+    int big_fd = -1;
+    unsigned fl = read_sz ? F_READ : 0;
+    if (pad_len + offs_bytes > INLINE_MAX) {
+        big_fd = (int)syscall(__NR_memfd_create, "wc_bigtxn", 0);
+        if (big_fd >= 0) {
+            if (ftruncate(big_fd, (off_t)(pad_len + offs_bytes)) == 0) {
+                void *bm = (void *)syscall(SYS_mmap2, NULL, pad_len + offs_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, big_fd, 0);
+                if (bm != MAP_FAILED) {
+                    memcpy(bm, wdata, pad_len);
+                    if (offs_bytes) memcpy((uint8_t *)bm + pad_len, woffs, offs_bytes);
+                    munmap(bm, pad_len + offs_bytes);
+                    fl |= F_BIG;
+                }
+            }
+            if (!(fl & F_BIG)) { close(big_fd); big_fd = -1; }
+        }
+    }
+    struct c_txn q = { { OP_TXN, fl, read_sz, (unsigned)geteuid() },
+        cmd32 == BC_TRANSACTION32 ? BC_TRANSACTION64 : BC_REPLY64, t->target, t->code, t->flags, out_pos, (uint64_t)offs_bytes, 0 };
+    struct iovec iov[3] = { { &q, sizeof(q) }, { wdata, pad_len }, { woffs, offs_bytes } };
+    int all_fds[65], nall = 0;
+    if (big_fd >= 0) all_fds[nall++] = big_fd;
+    for (int i = 0; i < nfds && nall < 65; i++) all_fds[nall++] = fds[i];
+    char cbuf[CMSG_SPACE(sizeof(all_fds))];
+    struct msghdr mh = { .msg_iov = iov, .msg_iovlen = (fl & F_BIG) ? 1 : 3 };
+    if (nall > 0) {
+        mh.msg_control = cbuf; mh.msg_controllen = CMSG_SPACE((size_t)nall * sizeof(int));
         struct cmsghdr *cm = CMSG_FIRSTHDR(&mh);
-        cm->cmsg_level = SOL_SOCKET; cm->cmsg_type = SCM_RIGHTS; cm->cmsg_len = CMSG_LEN((size_t)nfds * sizeof(int));
-        memcpy(CMSG_DATA(cm), fds, (size_t)nfds * sizeof(int));
+        cm->cmsg_level = SOL_SOCKET; cm->cmsg_type = SCM_RIGHTS; cm->cmsg_len = CMSG_LEN((size_t)nall * sizeof(int));
+        memcpy(CMSG_DATA(cm), all_fds, (size_t)nall * sizeof(int));
     }
     int ok = sendmsg(s, &mh, MSG_NOSIGNAL) > 0 ? 0 : -errno;
+    if (big_fd >= 0) close(big_fd);
     free(wdata); free(woffs);
     return ok;
 }
@@ -217,7 +259,9 @@ static int b_recv_work(int s, uint8_t *rbuf, uint32_t rcap, uint32_t *rcons) {
     for (;;) {
         struct iovec iov = { scratch, sizeof(scratch) };
         struct msghdr mh = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = cbuf, .msg_controllen = sizeof(cbuf) };
+        if (getenv("WC_DEBUG")) wc_log("wc_binder32: entering recvmsg s=%d scratch=%p\n", s, scratch);
         ssize_t n = recvmsg(s, &mh, MSG_CMSG_CLOEXEC);
+        if (getenv("WC_DEBUG")) wc_log("wc_binder32: recvmsg returned n=%zd errno=%d\n", n, errno);
         if (n < (ssize_t)sizeof(struct d_hdr)) return n < 0 ? -errno : -EIO;
         memcpy(&dh, scratch, sizeof(dh));
         nrfds = 0;
@@ -232,6 +276,8 @@ static int b_recv_work(int s, uint8_t *rbuf, uint32_t rcap, uint32_t *rcons) {
             cm = (struct cmsghdr *)nx;
         }
         if ((dh.flags & F_WAKE) && dh.br_size == 0 && !(dh.flags & F_TXN)) continue;
+        if (getenv("WC_DEBUG")) wc_log("wc_binder32: recvmsg n=%zd br=%u fl=0x%x dsz=%llu osz=%llu rcap=%u\n",
+            n, dh.br_size, dh.flags, (unsigned long long)dh.data_size, (unsigned long long)dh.offsets_size, rcap);
         break;
     }
     size_t op = b_narrow_br(scratch + sizeof(dh), dh.br_size, rbuf, rcap);
@@ -242,8 +288,7 @@ static int b_recv_work(int s, uint8_t *rbuf, uint32_t rcap, uint32_t *rcons) {
         int fd_idx = 0;
         const uint8_t *raw = scratch + sizeof(dh) + dh.br_size;
         if ((dh.flags & F_BIG) && nrfds > 0) {
-            big_map = real_mmap ? real_mmap(NULL, tot_sz ? tot_sz : 4096, PROT_READ, MAP_SHARED, rfds[0], 0)
-                                : mmap(NULL, tot_sz ? tot_sz : 4096, PROT_READ, MAP_SHARED, rfds[0], 0);
+            big_map = (void *)syscall(SYS_mmap2, NULL, tot_sz ? tot_sz : 4096, PROT_READ, MAP_SHARED, rfds[0], 0);
             close(rfds[0]); fd_idx = 1;
             if (big_map != MAP_FAILED) raw = big_map; else big_map = NULL;
         }
@@ -267,6 +312,8 @@ static int b_recv_work(int s, uint8_t *rbuf, uint32_t rcap, uint32_t *rcons) {
             if (dh.data_size > ip) { memcpy(dst + dp, raw + ip, (size_t)dh.data_size - ip); dp += (size_t)dh.data_size - ip; }
             b_track_buf((uint32_t)(uintptr_t)dst, dh.id);
             uint32_t c32 = (dh.cmd == 0x80407202U) ? BR_TRANSACTION32 : BR_REPLY32;
+            if (getenv("WC_DEBUG")) wc_log("wc_binder32: recv txn dh.cmd=0x%x c32=0x%x code=%u dsz=%u dst=%p g_arena=%p\n",
+                dh.cmd, c32, dh.code, (unsigned)dp, dst, g_arena);
             btd32_t t32 = { (uint32_t)dh.ptr, (uint32_t)dh.cookie, dh.code, dh.tflags, dh.sender_pid, dh.sender_euid,
                 (uint32_t)dp, nobj * 4, (uint32_t)(uintptr_t)dst, (uint32_t)(uintptr_t)doffs };
             memcpy(rbuf + op, &c32, 4); memcpy(rbuf + op + 4, &t32, sizeof(t32)); op += 4 + sizeof(t32);
@@ -339,39 +386,61 @@ static int b_write_read(int bfd, bwr32_t *bwr) {
     if (sent_with_read && rrem > 0) {
         uint32_t got = 0;
         int rc = b_recv_work(s, (uint8_t *)(uintptr_t)bwr->read_buffer + bwr->read_consumed, rrem, &got);
+        if (getenv("WC_DEBUG")) wc_log("wc_binder32: recv_work rc=%d got=%u\n", rc, got);
         if (rc < 0) return rc;
         bwr->read_consumed += got;
     }
     return 0;
 }
 
+static int raw_open(const char *path, int flags, mode_t mode) {
+    return (int)syscall(SYS_openat, AT_FDCWD, path, flags, mode);
+}
+
+static int handle_open(const char *path, int flags, mode_t mode) {
+    if (path && strcmp(path, "/proc/self/task") == 0) path = "/dev/wc_task";
+    if (path && strncmp(path, "/dev/log/", 9) == 0) flags |= O_APPEND;
+    if (path && strcmp(path, "/dev/ashmem") == 0) return (int)syscall(__NR_memfd_create, "wc_ashmem", 0);
+    if (path && strcmp(path, "/dev/binder") == 0) {
+        if (getenv("WC_DEBUG")) wc_init_debug();
+        int fd = b_connect(1);
+        if (getenv("WC_DEBUG")) wc_log("wc_binder32: open(/dev/binder) -> fd=%d\n", fd);
+        if (fd >= 0 && fd < 1024) { is_binder_fd[fd] = 1; return fd; }
+    }
+    return raw_open(path, flags, mode);
+}
+
 int open(const char *path, int flags, ...) {
     mode_t mode = 0;
     if (flags & O_CREAT) { va_list ap; va_start(ap, flags); mode = (mode_t)va_arg(ap, int); va_end(ap); }
-    if (!real_open) real_open = dlsym(RTLD_NEXT, "open");
-    if (path && strcmp(path, "/dev/ashmem") == 0) return (int)syscall(__NR_memfd_create, "wc_ashmem", 0);
-    if (path && strcmp(path, "/dev/binder") == 0) {
-        if (getenv("WC_DEBUG")) wc_log("wc_binder32: intercepted open(/dev/binder)\n");
-        int fd = b_connect(1);
-        if (fd >= 0 && fd < 1024) { is_binder_fd[fd] = 1; return fd; }
-    }
-    return real_open(path, flags, mode);
+    return handle_open(path, flags, mode);
+}
+
+int __open_2(const char *path, int flags) {
+    return handle_open(path, flags, 0);
+}
+
+DIR *opendir(const char *path) {
+    if (path && strcmp(path, "/proc/self/task") == 0) path = "/dev/wc_task";
+    int fd = raw_open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+    if (fd < 0) return NULL;
+    DIR *d = fdopendir(fd);
+    if (!d) close(fd);
+    return d;
 }
 
 void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off) {
-    if (!real_mmap) real_mmap = dlsym(RTLD_NEXT, "mmap");
     if (fd >= 0 && fd < 1024 && is_binder_fd[fd]) {
-        if (getenv("WC_DEBUG")) wc_log("wc_binder32: mmap binder len=%zu\n", len);
-        void *p = real_mmap(addr, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (getenv("WC_DEBUG")) wc_log("wc_binder32: mmap binder fd=%d len=%zu\n", fd, len);
+        void *p = (void *)syscall(SYS_mmap2, addr, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (p != MAP_FAILED) { g_arena = p; g_arena_sz = len; g_arena_pos = 0; }
         return p;
     }
-    return real_mmap(addr, len, prot, flags, fd, off);
+    return (void *)syscall(SYS_mmap2, addr, len, prot, flags, fd, (unsigned long)off >> 12);
 }
 
 int ioctl(int fd, int req, ...) {
     va_list ap; va_start(ap, req); void *arg = va_arg(ap, void *); va_end(ap);
-    if (!real_ioctl) real_ioctl = dlsym(RTLD_NEXT, "ioctl");
     unsigned long areq = (unsigned long)(uint32_t)req;
     if ((areq & 0xFF00UL) == 0x7700UL) { /* ashmem ioctls on memfd */
         if (areq == 0x40047703UL) return ftruncate(fd, (off_t)(size_t)(uintptr_t)arg);
@@ -386,9 +455,9 @@ int ioctl(int fd, int req, ...) {
         if (ureq == BINDER_VERSION && arg) { *(int32_t *)arg = 7; return 0; }
         if (ureq == BINDER_WRITE_READ32 && arg) return b_write_read(fd, (bwr32_t *)arg);
         if (ureq == BINDER_SET_CONTEXT_MGR) { uint32_t c = BC_AEMU_CTX_MGR; b_send_bcs(b_thread_sock(fd), &c, 4, 0); return 0; }
-        if (ureq == BINDER_SET_MAX_THREADS && arg) { uint32_t m[2] = { BC_AEMU_MAX_TH, *(uint32_t *)arg }; b_send_bcs(b_thread_sock(fd), m, 8, 0); return 0; }
+        if (ureq == BINDER_SET_MAX_THREADS && arg) { uint32_t mt = *(uint32_t *)arg; if (mt > 4) mt = 4; uint32_t m[2] = { BC_AEMU_MAX_TH, mt }; b_send_bcs(b_thread_sock(fd), m, 8, 0); return 0; }
         if (ureq == BINDER_THREAD_EXIT) return 0;
         return 0;
     }
-    return real_ioctl(fd, req, arg);
+    return (int)syscall(SYS_ioctl, fd, req, arg);
 }

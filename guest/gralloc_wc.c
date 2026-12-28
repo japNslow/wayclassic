@@ -1,7 +1,9 @@
 #define _GNU_SOURCE
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -57,20 +59,42 @@ static int wc_unregister(const gralloc_module_t *m, const void *h) {
     return 0;
 }
 static int wc_lock(const gralloc_module_t *m, const void *h, int u, int l, int t, int w, int ht, void **va) {
-    (void)m; (void)u; (void)l; (void)t; (void)w; (void)ht;
-    wc_handle_t *wh = (wc_handle_t *)h;
+    (void)m; wc_handle_t *wh = (wc_handle_t *)h;
     int rc = wc_map_handle(wh);
     if (rc == 0 && va) *va = (void *)wh->base;
+    if (wh && wh->magic == WC_HANDLE_MAGIC && getenv("WC_DEBUG")) {
+        static int lcnt = 0;
+        if (lcnt++ < 10) fprintf(stderr, "wc_gralloc[pid=%d] lock fd=%d u=0x%x rect=(%d,%d,%d,%d) va=%p\n",
+            (int)getpid(), wh->fd, u, l, t, w, ht, va ? *va : NULL);
+    }
     return rc;
 }
-static int wc_unlock(const gralloc_module_t *m, const void *h) { (void)m; (void)h; return 0; }
+static int wc_unlock(const gralloc_module_t *m, const void *h) {
+    (void)m; wc_handle_t *wh = (wc_handle_t *)h;
+    if (wh && wh->magic == WC_HANDLE_MAGIC && wh->base && getenv("WC_DEBUG")) {
+        static int cnt = 0;
+        cnt++;
+        if (cnt <= 6 || (cnt % 15) == 0) {
+            const uint8_t *p = (const uint8_t *)wh->base;
+            size_t nz = 0; for (size_t i = 0; i < wh->size; i += 4) if (p[i] | p[i+1] | p[i+2] | p[i+3]) nz++;
+            fprintf(stderr, "wc_gralloc[pid=%d] unlock#%d fd=%d %ux%u fmt=%u nz=%zu\n",
+                (int)getpid(), cnt, wh->fd, wh->width, wh->height, wh->format, nz);
+            if (wh->format == 4 && nz > 5000) {
+                int dfd = open("/dev/wc_run/ba_565.raw", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                if (dfd >= 0) { ssize_t r = write(dfd, p, wh->size); (void)r; close(dfd); }
+            }
+        }
+    }
+    return 0;
+}
 
 typedef struct alloc_device {
     hw_device_t common;
-    int (*alloc)(struct alloc_device *d, int w, int h, int fmt, int usage, const void **handle, int *stride);
-    int (*free)(struct alloc_device *d, const void *handle);
+    int (*slot0)(struct alloc_device *d, int w, int h, int fmt, int usage, const void **handle, int *stride);
+    int (*slot1)(struct alloc_device *d, ...);
+    int (*slot2)(struct alloc_device *d, const void *handle);
     void (*dump)(struct alloc_device *d, char *buf, int len);
-    void *reserved_proc[7];
+    void *reserved_proc[6];
 } alloc_device_t;
 
 typedef struct framebuffer_device {
@@ -149,7 +173,15 @@ static int wc_open(const hw_module_t *m, const char *id, hw_device_t **dev) {
     if (id && strcmp(id, "gpu0") == 0) {
         alloc_device_t *a = calloc(1, sizeof(*a));
         a->common.tag = HARDWARE_DEVICE_TAG; a->common.module = (hw_module_t *)m; a->common.close = wc_close;
-        a->alloc = wc_alloc; a->free = wc_free; *dev = &a->common; return 0;
+        int qcom_abi = dlsym(RTLD_DEFAULT, "_ZN7android22GraphicBufferAllocator5allocEjjiiPPK13native_handlePij") != NULL;
+        a->slot0 = wc_alloc;
+        if (qcom_abi) {
+            a->slot1 = (int (*)(struct alloc_device *, ...))wc_alloc;
+            a->slot2 = wc_free;
+        } else {
+            a->slot1 = (int (*)(struct alloc_device *, ...))wc_free;
+        }
+        *dev = &a->common; return 0;
     }
     if (id && strcmp(id, "fb0") == 0) {
         framebuffer_device_t *f = calloc(1, sizeof(*f));
@@ -168,7 +200,7 @@ static int wc_open(const hw_module_t *m, const char *id, hw_device_t **dev) {
 }
 static hw_module_methods_t wc_methods = { .open = wc_open };
 __attribute__((visibility("default")))
-gralloc_module_t HAL_MODULE_INFO_SYM = {
+gralloc_module_t HMI = {
     .common = { .tag = HARDWARE_MODULE_TAG, .module_api_version = 1, .id = "gralloc", .name = "wayclassic gralloc", .author = "wayclassic", .methods = &wc_methods },
     .registerBuffer = wc_register, .unregisterBuffer = wc_unregister, .lock = wc_lock, .unlock = wc_unlock,
 };

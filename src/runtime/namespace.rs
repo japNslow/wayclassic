@@ -41,7 +41,7 @@ pub fn build_chroot_command(
          mount --bind /usr/lib '{r}/usr/lib'; \
          mount --bind /lib64 '{r}/lib64'; \
          mount --bind /usr/bin/{q} '{r}/usr/bin/{q}'; \
-         mount --bind /proc '{r}/proc' 2>/dev/null || true; \
+         mount --rbind /proc '{r}/proc' 2>/dev/null || true; \
          for d in null zero urandom random; do mount --bind /dev/$d '{r}/dev/'$d 2>/dev/null || true; done; ",
         r = root.display(),
         q = qemu_bin,

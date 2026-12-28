@@ -3,8 +3,11 @@ use std::io;
 use std::path::Path;
 
 const BASE_DIRS: &[&str] = &[
-    "data/app", "data/dalvik-cache", "data/data", "data/local/tmp", "data/misc", "data/system",
-    "dev/graphics", "dev/input", "dev/log", "dev/socket", "cache", "mnt/sdcard", "proc", "sys",
+    "data/app", "data/anr", "data/dalvik-cache", "data/data", "data/local/tmp",
+    "data/misc/keystore", "data/misc/systemkeys", "data/misc/user", "data/property",
+    "data/system", "data/tombstones", "dev/graphics", "dev/input", "dev/log",
+    "dev/socket", "dev/wc_task/1", "cache", "mnt/asec", "mnt/obb", "mnt/sdcard",
+    "mnt/shell/emulated/0", "storage/emulated/0", "storage/emulated/legacy", "proc", "sys",
 ];
 
 const PARK_HAL_PREFIXES: &[&str] = &[
@@ -19,6 +22,10 @@ pub fn prepare_tree(root: &Path, guest_build_dir: &Path) -> io::Result<()> {
         let f = root.join("dev/log").join(log_name);
         if !f.exists() { let _ = fs::write(&f, b""); }
     }
+    let vendor_link = root.join("vendor");
+    if !vendor_link.exists() && root.join("system/vendor").is_dir() {
+        let _ = std::os::unix::fs::symlink("system/vendor", &vendor_link);
+    }
     park_vendor_hals(root)?;
     configure_software_egl(root)?;
     install_guest_shims(root, guest_build_dir)?;
@@ -26,26 +33,32 @@ pub fn prepare_tree(root: &Path, guest_build_dir: &Path) -> io::Result<()> {
 }
 
 fn configure_software_egl(root: &Path) -> io::Result<()> {
-    let egl_dir = root.join("system/lib/egl");
-    if !egl_dir.is_dir() { return Ok(()); }
     let parked = root.join("system/.wc-parked");
     fs::create_dir_all(&parked)?;
-    for entry in fs::read_dir(&egl_dir)? {
-        let p = entry?.path();
-        let Some(name) = p.file_name().and_then(|n| n.to_str()) else { continue };
-        let vendor_gl = name.ends_with(".so") && name != "libGLES_android.so" && (
-            name.starts_with("libEGL_") || name.starts_with("libGLESv1_CM_") ||
-            name.starts_with("libGLESv2_") || name.starts_with("libGLES_")
-        );
-        if vendor_gl {
-            let dst = parked.join(format!("system#lib#egl#{name}"));
-            if !dst.exists() { let _ = fs::rename(&p, dst); }
+    for rel in ["system/lib/egl", "system/vendor/lib/egl", "vendor/lib/egl"] {
+        let egl_dir = root.join(rel);
+        if !egl_dir.is_dir() { continue; }
+        for entry in fs::read_dir(&egl_dir)? {
+            let p = entry?.path();
+            let Some(name) = p.file_name().and_then(|n| n.to_str()) else { continue };
+            let vendor_gl = name.ends_with(".so") && name != "libGLES_android.so" && (
+                name.starts_with("libEGL_") || name.starts_with("libGLESv1_CM_") ||
+                name.starts_with("libGLESv2_") || name.starts_with("libGLES_") ||
+                name.starts_with("libq3dtools_") || name == "eglsubAndroid.so"
+            );
+            if vendor_gl {
+                let dst = parked.join(format!("{}#{name}", rel.replace('/', "#")));
+                if !dst.exists() { let _ = fs::rename(&p, dst); }
+            }
         }
     }
-    let cfg = egl_dir.join("egl.cfg");
-    let bak = egl_dir.join("egl.cfg.rom");
-    if cfg.is_file() && !bak.exists() { let _ = fs::copy(&cfg, &bak); }
-    fs::write(&cfg, "0 0 android\n")?;
+    let egl_dir = root.join("system/lib/egl");
+    if egl_dir.is_dir() {
+        let cfg = egl_dir.join("egl.cfg");
+        let bak = egl_dir.join("egl.cfg.rom");
+        if cfg.is_file() && !bak.exists() { let _ = fs::copy(&cfg, &bak); }
+        fs::write(&cfg, "0 0 android\n")?;
+    }
     Ok(())
 }
 
@@ -74,11 +87,14 @@ fn install_guest_shims(root: &Path, guest_build_dir: &Path) -> io::Result<()> {
         ("arm/libwc_shim.so", "system/lib/libwc_shim.so"),
         ("arm/libwc_binder32.so", "system/lib/libwc_binder32.so"),
         ("arm/gralloc.wayclassic.so", "system/lib/hw/gralloc.default.so"),
+        ("arm/hwcomposer.wayclassic.so", "system/lib/hw/hwcomposer.default.so"),
+        ("arm/wc_healthd", "system/bin/wc_healthd"),
     ];
     let arm64_pairs = [
         ("arm64/libwc_ashmem.so", "system/lib64/libwc_ashmem.so"),
         ("arm64/libwc_shim.so", "system/lib64/libwc_shim.so"),
         ("arm64/gralloc.wayclassic.so", "system/lib64/hw/gralloc.default.so"),
+        ("arm64/hwcomposer.wayclassic.so", "system/lib64/hw/hwcomposer.default.so"),
     ];
     let has_64 = root.join("system/lib64").is_dir() || root.join("system/bin/linker64").is_file();
     let iter = arm_pairs.iter().chain(if has_64 { arm64_pairs.iter() } else { [].iter() });
@@ -87,7 +103,15 @@ fn install_guest_shims(root: &Path, guest_build_dir: &Path) -> io::Result<()> {
         if !src.is_file() { continue; }
         let dst = root.join(dst_rel);
         if let Some(p) = dst.parent() { fs::create_dir_all(p)?; }
-        fs::copy(&src, &dst)?;
+        let src_bytes = fs::read(&src)?;
+        if fs::read(&dst).map(|b| b == src_bytes).unwrap_or(false) { continue; }
+        let tmp = dst.with_extension("tmp");
+        fs::write(&tmp, &src_bytes)?;
+        if dst_rel.starts_with("system/bin/") {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755));
+        }
+        fs::rename(&tmp, &dst)?;
     }
     Ok(())
 }

@@ -72,8 +72,12 @@ int main(int argc, char **argv) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         munmap(map, (size_t)st.st_size); close(fd); return 1;
     }
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
+    int win_w = (int)hdr->width, win_h = (int)hdr->height;
+    int max_h = 780;
+    if (win_h > max_h) { win_w = (int)((int64_t)win_w * max_h / win_h); win_h = max_h; }
     SDL_Window *win = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                                       (int)hdr->width, (int)hdr->height, SDL_WINDOW_RESIZABLE);
+                                       win_w, win_h, SDL_WINDOW_RESIZABLE);
     SDL_Renderer *ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     if (!ren) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
     SDL_Texture *tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING,

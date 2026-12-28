@@ -12,8 +12,7 @@ fn active_root(paths: &ImagePaths) -> PathBuf {
 
 fn ensure_props(root: &Path, api: u32) -> io::Result<PathBuf> {
     let mut props = prop::load_build_prop(root);
-    props.entry("ro.kernel.qemu".into()).or_insert_with(|| "1".into());
-    props.entry("ro.debuggable".into()).or_insert_with(|| "1".into());
+    super::supervisor::apply_touchwiz_props(&mut props);
     let prop_file = root.join("dev/__properties__");
     prop_area::write_prop_area(&prop_file, api, &props)?;
     Ok(prop_file)

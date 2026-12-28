@@ -26,10 +26,13 @@ guest:
 		$(NDK_CLANG) $(ARM_FLAGS) -Wl,-soname,libwc_ashmem.so guest/wc_ashmem.c -o build/guest/arm/libwc_ashmem.so -ldl -lc && \
 		$(NDK_CLANG) $(ARM_FLAGS) -Wl,-soname,libwc_shim.so guest/wc_shim.c -o build/guest/arm/libwc_shim.so -ldl -lc && \
 		$(NDK_CLANG) $(ARM_FLAGS) -Ibinderd -Wl,-soname,libwc_binder32.so guest/wc_binder32.c -o build/guest/arm/libwc_binder32.so -ldl -lc && \
-		$(NDK_CLANG) $(ARM_FLAGS) -Wl,-soname,gralloc.default.so guest/gralloc_wc.c -o build/guest/arm/gralloc.wayclassic.so -lc && \
+		$(NDK_CLANG) $(ARM_FLAGS) -Wl,-soname,gralloc.default.so guest/gralloc_wc.c -o build/guest/arm/gralloc.wayclassic.so -ldl -lc && \
+		$(NDK_CLANG) $(ARM_FLAGS) -Wl,-soname,hwcomposer.default.so guest/hwcomposer_wc.c -o build/guest/arm/hwcomposer.wayclassic.so -lc && \
+		$(NDK_CLANG) --target=armv7a-linux-androideabi21 -march=armv7-a -mthumb -Os -fPIE -pie -Wl,--hash-style=sysv guest/wc_healthd.c -o build/guest/arm/wc_healthd -lc && \
 		$(NDK_CLANG) $(ARM64_FLAGS) -Wl,-soname,libwc_ashmem.so guest/wc_ashmem.c -o build/guest/arm64/libwc_ashmem.so -ldl -lc && \
 		$(NDK_CLANG) $(ARM64_FLAGS) -Wl,-soname,libwc_shim.so guest/wc_shim.c -o build/guest/arm64/libwc_shim.so -ldl -lc && \
-		$(NDK_CLANG) $(ARM64_FLAGS) -Wl,-soname,gralloc.default.so guest/gralloc_wc.c -o build/guest/arm64/gralloc.wayclassic.so -lc && \
+		$(NDK_CLANG) $(ARM64_FLAGS) -Wl,-soname,gralloc.default.so guest/gralloc_wc.c -o build/guest/arm64/gralloc.wayclassic.so -ldl -lc && \
+		$(NDK_CLANG) $(ARM64_FLAGS) -Wl,-soname,hwcomposer.default.so guest/hwcomposer_wc.c -o build/guest/arm64/hwcomposer.wayclassic.so -lc && \
 		echo "Built ARM32 + ARM64 guest libraries in build/guest/{arm,arm64}/"; \
 	else \
 		echo "Skipping guest build (Android NDK not found; set NDK=/path/to/ndk)"; \

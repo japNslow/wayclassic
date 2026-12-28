@@ -51,7 +51,7 @@ fn test_supervisor_order_and_namespace_stubs() {
     let mk = |n: &str| ServiceSpec { name: n.into(), argv: vec![format!("/system/bin/{n}")], disabled: false, oneshot: false };
     let ordered = supervisor::ordered_core_services(&[mk("rild"), mk("zygote"), mk("surfaceflinger"), mk("servicemanager")]);
     let names: Vec<_> = ordered.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, vec!["servicemanager", "surfaceflinger", "zygote"]);
+    assert_eq!(names, vec!["servicemanager", "wc_healthd", "surfaceflinger", "zygote"]);
     assert!(supervisor::resolve_ctl_service("bootanim", &[], &root).is_some());
     namespace::ensure_chroot_mountpoints(&root);
     assert!(root.join("dev/wc_run").is_dir() && root.join("dev/urandom").is_file() && root.join("usr/lib").is_dir());

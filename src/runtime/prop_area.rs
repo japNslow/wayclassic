@@ -12,9 +12,18 @@ pub const PROP_VERSION_V1: u32 = 0x4543_4F76;
 pub const PROP_VERSION_V2: u32 = 0xFC6E_D0AB;
 
 const V1_TOC_OFFSET: usize = 128;
-const V1_MAX_PROPS: usize = 247;
+const V1_MAX_PROPS: usize = 224; // (1024 - 128) / 4
 const V1_INFO_START: usize = 1024;
 const V1_INFO_STRIDE: usize = 128; // 32B name + 4B serial + 92B value
+
+fn is_priority_prop(k: &str) -> bool {
+    const PFX: &[&str] = &[
+        "ro.sf.", "ro.kernel.", "ro.hardware", "ro.build.", "ro.product.", "ro.debuggable",
+        "ro.tvout.", "ro.SecEDS.", "ro.opengles.", "ro.zygote", "ro.config.", "ro.setupwizard.",
+        "config.", "dalvik.", "persist.sys.", "service.", "sys.", "dev.", "debug.", "init.", "ctl.", "qemu.",
+    ];
+    PFX.iter().any(|p| k.starts_with(p))
+}
 
 fn put_u32(buf: &mut [u8], off: usize, v: u32) {
     buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
@@ -32,8 +41,10 @@ pub fn build_prop_area(api: u32, props: &BTreeMap<String, String>) -> Vec<u8> {
     }
     put_u32(&mut buf, 8, PROP_MAGIC);
     put_u32(&mut buf, 12, PROP_VERSION_V1);
+    let mut ordered: Vec<(&String, &String)> = props.iter().filter(|(k, _)| is_priority_prop(k)).collect();
+    ordered.extend(props.iter().filter(|(k, _)| !is_priority_prop(k)));
     let mut count = 0u32;
-    for (k, v) in props {
+    for (k, v) in ordered {
         if count as usize >= V1_MAX_PROPS { break; }
         let kb = k.as_bytes();
         let vb = v.as_bytes();

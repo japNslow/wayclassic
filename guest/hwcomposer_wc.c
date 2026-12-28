@@ -1,0 +1,204 @@
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#define HARDWARE_MODULE_TAG 0x484d4f44U
+#define HARDWARE_DEVICE_TAG 0x48444556U
+#define HWC_API_1_1         0x01010001U
+#define WC_HANDLE_MAGIC     0x57434742U
+
+typedef struct { char magic[4]; uint32_t version, width, height, stride, format, frame_seq, flags; } wc_fb_hdr_t;
+typedef struct { int version, numFds, numInts; int fd; uint32_t magic, flags, size, offset, width, height, stride, format, owner_pid; uintptr_t base; } wc_handle_t;
+typedef struct hw_module hw_module_t;
+typedef struct hw_device hw_device_t;
+typedef struct { int (*open)(const hw_module_t *m, const char *id, hw_device_t **dev); } hw_module_methods_t;
+struct hw_module { uint32_t tag; uint16_t module_api_version, hal_api_version; const char *id, *name, *author; hw_module_methods_t *methods; void *dso; unsigned long reserved[25]; };
+struct hw_device { uint32_t tag, version; hw_module_t *module; unsigned long reserved[12]; int (*close)(hw_device_t *dev); };
+
+typedef struct { int32_t left, top, right, bottom; } hwc_rect_t;
+typedef struct {
+    int32_t compositionType; uint32_t hints, flags; const void *handle; uint32_t transform; int32_t blending;
+    hwc_rect_t sourceCrop, displayFrame; size_t numRects; const hwc_rect_t *rects;
+    int acquireFenceFd, releaseFenceFd; uint8_t planeAlpha; uint8_t pad[23];
+} hwc_layer_1_t;
+typedef struct { int retireFenceFd; void *dpy; void *sur; uint32_t flags; size_t numHwLayers; hwc_layer_1_t hwLayers[1]; } hwc_display_contents_1_t;
+
+static uint8_t *g_fb = NULL;
+static uint32_t g_w = 720, g_h = 1280;
+static uint8_t *hwc_fb(void) {
+    if (g_fb) return g_fb;
+    const char *p = getenv("WAYCLASSIC_FB");
+    if (!p || !*p) p = "/dev/wc_run/fb0";
+    int fd = open(p, O_RDWR);
+    if (fd < 0) return NULL;
+    wc_fb_hdr_t hdr;
+    if (read(fd, &hdr, sizeof(hdr)) != (ssize_t)sizeof(hdr) || memcmp(hdr.magic, "WCFB", 4) != 0) { close(fd); return NULL; }
+    g_w = hdr.width ? hdr.width : 720; g_h = hdr.height ? hdr.height : 1280;
+    size_t len = sizeof(wc_fb_hdr_t) + (size_t)hdr.stride * (size_t)hdr.height;
+    uint8_t *m = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (m != MAP_FAILED) g_fb = m;
+    return g_fb;
+}
+
+static void hwc_blit_layer(uint8_t *dst, uint32_t dw, uint32_t dh, const hwc_layer_1_t *l) {
+    wc_handle_t *wh = (wc_handle_t *)l->handle;
+    if (!wh || wh->magic != WC_HANDLE_MAGIC) return;
+    uint32_t pid = (uint32_t)getpid();
+    if (!wh->base || wh->owner_pid != pid) {
+        void *p = mmap(NULL, wh->size, PROT_READ, MAP_SHARED, wh->fd, 0);
+        if (p == MAP_FAILED) return;
+        wh->base = (uintptr_t)p; wh->owner_pid = pid;
+    }
+    int x0 = l->displayFrame.left < 0 ? 0 : l->displayFrame.left;
+    int y0 = l->displayFrame.top < 0 ? 0 : l->displayFrame.top;
+    int x1 = l->displayFrame.right > (int)dw ? (int)dw : l->displayFrame.right;
+    int y1 = l->displayFrame.bottom > (int)dh ? (int)dh : l->displayFrame.bottom;
+    if (x1 <= x0 || y1 <= y0 || !wh->width || !wh->height) return;
+    int sx0 = l->sourceCrop.left, sy0 = l->sourceCrop.top;
+    int sw = l->sourceCrop.right - sx0, sh = l->sourceCrop.bottom - sy0;
+    if (sw <= 0 || sh <= 0) { sx0 = 0; sy0 = 0; sw = (int)wh->width; sh = (int)wh->height; }
+    int bw = l->displayFrame.right - l->displayFrame.left, bh = l->displayFrame.bottom - l->displayFrame.top;
+    if (bw <= 0 || bh <= 0) return;
+    const uint8_t *src = (const uint8_t *)wh->base;
+    int blend = (l->blending == 0x0105 || l->blending == 0x0405);
+    for (int y = y0; y < y1; y++) {
+        int sy = sy0 + (y - l->displayFrame.top) * sh / bh;
+        if (sy < 0 || sy >= (int)wh->height) continue;
+        uint8_t *drow = dst + (size_t)y * dw * 4;
+        for (int x = x0; x < x1; x++) {
+            int sx = sx0 + (x - l->displayFrame.left) * sw / bw;
+            if (sx < 0 || sx >= (int)wh->width) continue;
+            uint8_t r, g, b, a = 255;
+            if (wh->format == 4) {
+                uint16_t p = ((const uint16_t *)src)[(size_t)sy * wh->stride + (size_t)sx];
+                r = (uint8_t)(((p >> 11) & 31) * 255 / 31);
+                g = (uint8_t)(((p >> 5) & 63) * 255 / 63);
+                b = (uint8_t)((p & 31) * 255 / 31);
+            } else {
+                const uint8_t *sp = src + ((size_t)sy * wh->stride + (size_t)sx) * 4;
+                if (wh->format == 5) { b = sp[0]; g = sp[1]; r = sp[2]; a = sp[3]; }
+                else { r = sp[0]; g = sp[1]; b = sp[2]; a = (wh->format == 2) ? 255 : sp[3]; }
+            }
+            uint8_t *dp = drow + (size_t)x * 4;
+            if (blend && a < 255) {
+                uint32_t ia = 255 - a;
+                if (l->blending == 0x0105) {
+                    dp[0] = (uint8_t)(r + (dp[0] * ia) / 255); dp[1] = (uint8_t)(g + (dp[1] * ia) / 255); dp[2] = (uint8_t)(b + (dp[2] * ia) / 255);
+                } else {
+                    dp[0] = (uint8_t)((r * a + dp[0] * ia) / 255); dp[1] = (uint8_t)((g * a + dp[1] * ia) / 255); dp[2] = (uint8_t)((b * a + dp[2] * ia) / 255);
+                }
+                dp[3] = 255;
+            } else { dp[0] = r; dp[1] = g; dp[2] = b; dp[3] = 255; }
+        }
+    }
+}
+
+typedef struct {
+    void (*invalidate)(const void *procs);
+    void (*vsync)(const void *procs, int disp, int64_t ts);
+    void (*hotplug)(const void *procs, int disp, int connected);
+} hwc_procs_t;
+
+typedef struct hwc_composer_device_1 {
+    hw_device_t common;
+    int (*prepare)(struct hwc_composer_device_1 *d, size_t n, hwc_display_contents_1_t **displays);
+    int (*set)(struct hwc_composer_device_1 *d, size_t n, hwc_display_contents_1_t **displays);
+    int (*eventControl)(struct hwc_composer_device_1 *d, int disp, int event, int enabled);
+    int (*blank)(struct hwc_composer_device_1 *d, int disp, int blank);
+    int (*query)(struct hwc_composer_device_1 *d, int what, int *value);
+    void (*registerProcs)(struct hwc_composer_device_1 *d, const hwc_procs_t *procs);
+    void (*dump)(struct hwc_composer_device_1 *d, char *buff, int buff_len);
+    int (*getDisplayConfigs)(struct hwc_composer_device_1 *d, int disp, uint32_t *configs, size_t *num);
+    int (*getDisplayAttributes)(struct hwc_composer_device_1 *d, int disp, uint32_t cfg, const uint32_t *attrs, int32_t *vals);
+    void *reserved[4];
+} hwc_composer_device_1_t;
+
+static int hwc_prepare(hwc_composer_device_1_t *d, size_t n, hwc_display_contents_1_t **displays) {
+    (void)d;
+    if (n > 0 && displays && displays[0]) {
+        hwc_display_contents_1_t *dc = displays[0];
+        for (size_t i = 0; i < dc->numHwLayers; i++) {
+            if (dc->hwLayers[i].compositionType != 3) dc->hwLayers[i].compositionType = 1; /* HWC_OVERLAY */
+        }
+    }
+    return 0;
+}
+static uint8_t *g_backbuf = NULL;
+static size_t g_backbuf_sz = 0;
+
+static int hwc_set(hwc_composer_device_1_t *d, size_t n, hwc_display_contents_1_t **displays) {
+    (void)d;
+    uint8_t *fb = hwc_fb();
+    if (n > 0 && displays && displays[0]) {
+        hwc_display_contents_1_t *dc = displays[0];
+        if (fb) {
+            wc_fb_hdr_t *hdr = (wc_fb_hdr_t *)fb;
+            uint8_t *pix = fb + sizeof(wc_fb_hdr_t);
+            size_t fb_sz = (size_t)hdr->stride * (size_t)hdr->height;
+            if (g_backbuf_sz < fb_sz) {
+                uint8_t *nb = realloc(g_backbuf, fb_sz);
+                if (nb) { g_backbuf = nb; g_backbuf_sz = fb_sz; }
+            }
+            uint8_t *target = g_backbuf ? g_backbuf : pix;
+            memset(target, 0, fb_sz);
+            for (size_t i = 0; i < dc->numHwLayers; i++) {
+                hwc_layer_1_t *l = &dc->hwLayers[i];
+                if (l->acquireFenceFd >= 0) { close(l->acquireFenceFd); l->acquireFenceFd = -1; }
+                l->releaseFenceFd = -1;
+                if (l->compositionType == 1 && !(l->flags & 1) && l->handle) hwc_blit_layer(target, hdr->width, hdr->height, l);
+            }
+            if (target != pix) memcpy(pix, target, fb_sz);
+            hdr->frame_seq++;
+        }
+        dc->retireFenceFd = -1;
+    }
+    return 0;
+}
+static int hwc_event_ctrl(hwc_composer_device_1_t *d, int disp, int ev, int en) { (void)d; (void)disp; (void)ev; (void)en; return -EINVAL; }
+static int hwc_blank(hwc_composer_device_1_t *d, int disp, int b) { (void)d; (void)disp; (void)b; return 0; }
+static int hwc_query(hwc_composer_device_1_t *d, int what, int *v) { (void)d; if (v) *v = (what == 1) ? 16666666 : 0; return 0; }
+static void hwc_reg_procs(hwc_composer_device_1_t *d, const hwc_procs_t *p) { (void)d; (void)p; }
+static void hwc_dump(hwc_composer_device_1_t *d, char *b, int l) { (void)d; if (b && l > 0) b[0] = 0; }
+static int hwc_get_cfgs(hwc_composer_device_1_t *d, int disp, uint32_t *cfgs, size_t *num) {
+    (void)d; if (disp != 0 || !num || *num == 0) return -EINVAL;
+    cfgs[0] = 0; *num = 1; return 0;
+}
+static int hwc_get_attrs(hwc_composer_device_1_t *d, int disp, uint32_t cfg, const uint32_t *attrs, int32_t *vals) {
+    (void)d; (void)cfg; if (disp != 0) return -EINVAL;
+    hwc_fb();
+    for (int i = 0; attrs && attrs[i] != 0; i++) {
+        switch (attrs[i]) {
+            case 1: vals[i] = 16666666; break;
+            case 2: vals[i] = (int32_t)g_w; break;
+            case 3: vals[i] = (int32_t)g_h; break;
+            case 4: vals[i] = 320000; break;
+            case 5: vals[i] = 320000; break;
+            default: vals[i] = 0; break;
+        }
+    }
+    return 0;
+}
+static int hwc_close(hw_device_t *dev) { free(dev); return 0; }
+static int hwc_open(const hw_module_t *m, const char *id, hw_device_t **dev) {
+    if (!id || strcmp(id, "composer") != 0) return -EINVAL;
+    hwc_composer_device_1_t *c = calloc(1, sizeof(*c));
+    c->common.tag = HARDWARE_DEVICE_TAG; c->common.version = HWC_API_1_1;
+    c->common.module = (hw_module_t *)m; c->common.close = hwc_close;
+    c->prepare = hwc_prepare; c->set = hwc_set; c->eventControl = hwc_event_ctrl;
+    c->blank = hwc_blank; c->query = hwc_query; c->registerProcs = hwc_reg_procs;
+    c->dump = hwc_dump; c->getDisplayConfigs = hwc_get_cfgs; c->getDisplayAttributes = hwc_get_attrs;
+    *dev = &c->common;
+    return 0;
+}
+static hw_module_methods_t hwc_methods = { .open = hwc_open };
+__attribute__((visibility("default")))
+hw_module_t HMI = {
+    .tag = HARDWARE_MODULE_TAG, .module_api_version = 1, .id = "hwcomposer",
+    .name = "wayclassic hwcomposer", .author = "wayclassic", .methods = &hwc_methods,
+};

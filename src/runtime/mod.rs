@@ -1,6 +1,7 @@
 pub mod app_runner;
 pub mod binder32;
 pub mod binderfs;
+pub mod daemons;
 pub mod elf;
 pub mod fixer;
 pub mod input;
@@ -46,7 +47,8 @@ pub fn run_vm(id: &str, dry_run: bool) -> io::Result<()> {
     supervisor::apply_touchwiz_props(&mut props);
     let (prop_tx, prop_rx) = mpsc::channel();
     let prop_srv = prop_service::start_prop_service(&root, meta.api, props, prop_tx)?;
-    println!("  [+] started /dev/socket/property_service + /dev/__properties__ (api={})", meta.api);
+    let daemon_stubs = daemons::start_daemon_stubs(&root);
+    println!("  [+] started /dev/socket/{{property_service,netd,vold}} + /dev/__properties__ (api={})", meta.api);
 
     let binder_dir = root.join("dev/binderfs");
     let mut b32_handle = None;
@@ -100,6 +102,7 @@ pub fn run_vm(id: &str, dry_run: bool) -> io::Result<()> {
         let _ = ch.kill(); let _ = ch.wait(); println!("  [-] stopped {name}");
     }
     prop_srv.stop();
+    daemon_stubs.stop();
     if let Some(mut bd) = binderd_child { let _ = bd.kill(); let _ = bd.wait(); }
     if let Some(h) = input_srv { h.stop(); }
     if let Some(h) = b32_handle { h.stop(); }

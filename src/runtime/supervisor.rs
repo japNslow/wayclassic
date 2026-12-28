@@ -15,10 +15,13 @@ const CORE_ALLOWLIST: &[&str] = &[
 
 pub fn apply_touchwiz_props(props: &mut BTreeMap<String, String>) {
     for (k, v) in [
-        ("ro.kernel.qemu", "1"), ("ro.debuggable", "1"), ("ro.tvout.enable", "false"),
-        ("ro.SecEDS.enable", "false"), ("ro.sf.lcd_density", "320"), ("debug.sf.nobootanimation", "0"),
-        ("ro.hardware.gralloc", "default"), ("ro.hardware.egl", "software"),
-        ("persist.sys.dalvik.vm.lib", "libdvm.so"), ("service.bootanim.exit", "0"),
+        ("ro.kernel.qemu", "1"), ("ro.kernel.qemu.gles", "0"), ("ro.debuggable", "1"),
+        ("ro.tvout.enable", "false"), ("ro.SecEDS.enable", "false"), ("ro.sf.lcd_density", "320"),
+        ("debug.sf.nobootanimation", "0"), ("ro.hardware.gralloc", "default"),
+        ("ro.hardware.egl", "software"), ("persist.sys.dalvik.vm.lib", "libdvm.so"),
+        ("ro.config.low_ram", "true"), ("config.disable_atlas", "true"),
+        ("persist.sys.ui.hw", "false"), ("ro.setupwizard.mode", "DISABLED"),
+        ("service.bootanim.exit", "0"),
     ] {
         props.insert(k.into(), v.into());
     }
@@ -30,6 +33,9 @@ pub fn ordered_core_services(svcs: &[ServiceSpec]) -> Vec<ServiceSpec> {
         if *want == "bootanim" || *want == "samsungani" { continue; }
         if let Some(s) = svcs.iter().find(|s| s.name == *want && !s.disabled) {
             out.push(s.clone());
+            if *want == "servicemanager" {
+                out.push(ServiceSpec { name: "wc_healthd".into(), argv: vec!["/system/bin/wc_healthd".into()], disabled: false, oneshot: false });
+            }
         }
     }
     out
@@ -53,6 +59,7 @@ pub fn spawn_prop_event_loop(
         while let Ok(ev) = rx.recv() {
             match ev {
                 PropEvent::CtlStart(name) => {
+                    if name == "powersnd" { continue; }
                     if let Some(spec) = resolve_ctl_service(&name, &svcs, &root) {
                         match runner::spawn_guest_service(&root, &run_dir, &meta, &fb_path, b32_sock.as_deref(), &spec) {
                             Ok(ch) => { println!("  [+] ctl.start {name} (pid {})", ch.id()); children.lock().unwrap().push((name, ch)); }
