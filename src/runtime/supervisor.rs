@@ -14,17 +14,7 @@ const CORE_ALLOWLIST: &[&str] = &[
 ];
 
 pub fn apply_touchwiz_props(props: &mut BTreeMap<String, String>) {
-    for (k, v) in [
-        ("ro.kernel.qemu", "1"), ("ro.kernel.qemu.gles", "0"), ("ro.debuggable", "1"),
-        ("ro.tvout.enable", "false"), ("ro.SecEDS.enable", "false"), ("ro.sf.lcd_density", "320"),
-        ("debug.sf.nobootanimation", "0"), ("ro.hardware.gralloc", "default"),
-        ("ro.hardware.egl", "software"), ("persist.sys.dalvik.vm.lib", "libdvm.so"),
-        ("ro.config.low_ram", "true"), ("config.disable_atlas", "true"),
-        ("persist.sys.ui.hw", "false"), ("ro.setupwizard.mode", "DISABLED"),
-        ("service.bootanim.exit", "0"),
-    ] {
-        props.insert(k.into(), v.into());
-    }
+    super::profiles::apply_profile_props(super::profiles::RomFamily::TouchWiz, 19, props);
 }
 
 pub fn ordered_core_services(svcs: &[ServiceSpec]) -> Vec<ServiceSpec> {

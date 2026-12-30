@@ -1,0 +1,88 @@
+#pragma once
+#include "gl_state.h"
+
+static int egl_init_client(gl_client_t *c) {
+    if (c->dpy != EGL_NO_DISPLAY) return 0;
+    PFNEGLGETPLATFORMDISPLAYEXTPROC gp = (PFNEGLGETPLATFORMDISPLAYEXTPROC)eglGetProcAddress("eglGetPlatformDisplayEXT");
+    if (gp) c->dpy = gp(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
+    if (c->dpy == EGL_NO_DISPLAY) c->dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    if (c->dpy == EGL_NO_DISPLAY || !eglInitialize(c->dpy, NULL, NULL)) return -1;
+    eglBindAPI(EGL_OPENGL_ES_API);
+    const EGLint ca[] = { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+                          EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE };
+    EGLint nc = 0;
+    if (!eglChooseConfig(c->dpy, ca, &c->cfg, 1, &nc) || nc == 0) {
+        const EGLint fb[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE };
+        if (!eglChooseConfig(c->dpy, fb, &c->cfg, 1, &nc) || nc == 0) return -1;
+    }
+    const EGLint xa[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+    c->ctx = eglCreateContext(c->dpy, c->cfg, EGL_NO_CONTEXT, xa);
+    if (c->ctx == EGL_NO_CONTEXT) return -1;
+    if (!eglMakeCurrent(c->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, c->ctx)) return -1;
+    glGenBuffers(MAX_ATTRS, c->client_vbo);
+    return 0;
+}
+
+static void surf_destroy(gl_client_t *c, uint32_t id) {
+    gl_surf_t *s = find_surf(c, id);
+    if (!s) return;
+    if (c->cur_surf == id) { c->cur_surf = 0; c->cur_fbo = 0; glBindFramebuffer(GL_FRAMEBUFFER, 0); }
+    glDeleteFramebuffers(1, &s->fbo); glDeleteTextures(1, &s->color_tex); glDeleteRenderbuffers(1, &s->ds_rb);
+    memset(s, 0, sizeof(*s));
+}
+
+static int handle_egl_op(gl_client_t *c, uint16_t op, const uint8_t *p, uint32_t len) {
+    if (op == OP_EGL_INIT) return send_i32(c->fd, op, egl_init_client(c) == 0 ? 1 : 0);
+    if (op == OP_EGL_CREATE_CTX) return send_i32(c->fd, op, egl_init_client(c) == 0 ? 1 : 0);
+    if (op == OP_EGL_DESTROY_CTX) return 0;
+    if (op == OP_EGL_CREATE_SURF && len >= 8) {
+        if (egl_init_client(c) < 0) return send_i32(c->fd, op, 0);
+        uint32_t w, h; memcpy(&w, p, 4); memcpy(&h, p + 4, 4);
+        return send_i32(c->fd, op, (int32_t)surf_create(c, w, h));
+    }
+    if (op == OP_EGL_DESTROY_SURF && len >= 4) {
+        uint32_t id; memcpy(&id, p, 4); surf_destroy(c, id); return 0;
+    }
+    if (op == OP_EGL_RESIZE_SURF && len >= 12) {
+        uint32_t id, w, h; memcpy(&id, p, 4); memcpy(&w, p + 4, 4); memcpy(&h, p + 8, 4);
+        gl_surf_t *s = find_surf(c, id);
+        if (s && w > 0 && h > 0 && (s->w != w || s->h != h)) {
+            s->w = w; s->h = h;
+            GLint prev_tex = 0, prev_rb = 0;
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
+            glGetIntegerv(GL_RENDERBUFFER_BINDING, &prev_rb);
+            glBindTexture(GL_TEXTURE_2D, s->color_tex);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei)w, (GLsizei)h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+            glBindRenderbuffer(GL_RENDERBUFFER, s->ds_rb);
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8_OES, (GLsizei)w, (GLsizei)h);
+            glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex);
+            glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)prev_rb);
+        }
+        return 0;
+    }
+    if (op == OP_EGL_MAKE_CURRENT && len >= 4) {
+        uint32_t id; memcpy(&id, p, 4);
+        gl_surf_t *s = find_surf(c, id);
+        c->cur_surf = s ? s->id : 0;
+        c->cur_fbo = s ? s->fbo : 0;
+        glBindFramebuffer(GL_FRAMEBUFFER, c->cur_fbo);
+        if (s) glViewport(0, 0, (GLsizei)s->w, (GLsizei)s->h);
+        return send_i32(c->fd, op, 1);
+    }
+    if (op == OP_EGL_SWAP_READ && len >= 4) {
+        uint32_t id; memcpy(&id, p, 4);
+        gl_surf_t *s = find_surf(c, id);
+        if (!s) return send_rep(c->fd, op, NULL, 0);
+        size_t sz = (size_t)s->w * s->h * 4;
+        uint8_t *px = (uint8_t *)malloc(sz);
+        if (!px) return send_rep(c->fd, op, NULL, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
+        glPixelStorei(GL_PACK_ALIGNMENT, 4);
+        glReadPixels(0, 0, (GLsizei)s->w, (GLsizei)s->h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        glBindFramebuffer(GL_FRAMEBUFFER, c->cur_fbo);
+        int rc = send_rep(c->fd, op, px, (uint32_t)sz);
+        free(px);
+        return rc;
+    }
+    return 0;
+}

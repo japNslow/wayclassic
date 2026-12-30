@@ -400,6 +400,11 @@ static int raw_open(const char *path, int flags, mode_t mode) {
 }
 
 static int handle_open(const char *path, int flags, mode_t mode) {
+    if (path && strstr(path, "gpsone_loc_api_q")) {
+        static int g_gps_p[2] = { -1, -1 };
+        if (g_gps_p[0] < 0 && pipe(g_gps_p) < 0) { errno = ENOENT; return -1; }
+        return dup(g_gps_p[0]);
+    }
     if (path && strcmp(path, "/proc/self/task") == 0) path = "/dev/wc_task";
     if (path && strncmp(path, "/dev/log/", 9) == 0) flags |= O_APPEND;
     if (path && strcmp(path, "/dev/ashmem") == 0) {

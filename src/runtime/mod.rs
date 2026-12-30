@@ -7,6 +7,7 @@ pub mod fixer;
 pub mod input;
 pub mod namespace;
 pub mod overlay;
+pub mod profiles;
 pub mod prop_area;
 pub mod prop_service;
 pub mod runner;
@@ -54,13 +55,15 @@ pub fn run_vm(id: &str, dry_run: bool) -> io::Result<()> {
         meta.id, meta.name, meta.release, meta.api, meta.abi, meta.binder_mode);
 
     let root = overlay::mount_overlay(&paths)?;
+    let mut props = prop::load_build_prop(&root);
+    let family = profiles::detect_family(&meta, &props);
     fixer::prepare_tree(&root, &find_asset("build/guest"))?;
+    let _ = fixer::park_profile_apks(&root, profiles::profile_park_apks(family));
     if namespace::in_pidns() {
         let qbin = if meta.abi == "arm64-v8a" { "qemu-aarch64" } else { "qemu-arm" };
         namespace::setup_container_mounts(&root, &paths.run, qbin);
     }
-    let mut props = prop::load_build_prop(&root);
-    supervisor::apply_touchwiz_props(&mut props);
+    profiles::apply_profile_props(family, meta.api, &mut props);
     let (prop_tx, prop_rx) = mpsc::channel();
     let prop_srv = prop_service::start_prop_service(&root, meta.api, props, prop_tx)?;
     let daemon_stubs = daemons::start_daemon_stubs(&root);
@@ -85,6 +88,16 @@ pub fn run_vm(id: &str, dry_run: bool) -> io::Result<()> {
             println!("  [+] started fallback binder32 at {}", b32_sock.display());
         }
     }
+
+    let gl_sock = paths.run.join("gl.sock");
+    let gl_bin = find_asset("build/wayclassic-gl");
+    let gl_child: Option<Child> = if gl_bin.is_file() {
+        let _ = std::fs::remove_file(&gl_sock);
+        let ch = runner::spawn_gl_server(&gl_bin, &gl_sock).ok();
+        for _ in 0..20 { if gl_sock.exists() { break; } thread::sleep(Duration::from_millis(25)); }
+        println!("  [+] started wayclassic-gl (Intel Iris Xe GLES 2.0) at {}", gl_sock.display());
+        ch
+    } else { None };
 
     let fb_path = paths.run.join("fb0");
     let input_sock = paths.run.join("input.sock");
@@ -121,6 +134,7 @@ pub fn run_vm(id: &str, dry_run: bool) -> io::Result<()> {
     prop_srv.stop();
     daemon_stubs.stop();
     if let Some(mut bd) = binderd_child { let _ = bd.kill(); let _ = bd.wait(); }
+    if let Some(mut gl) = gl_child { let _ = gl.kill(); let _ = gl.wait(); }
     if let Some(h) = input_srv { h.stop(); }
     if let Some(h) = b32_handle { h.stop(); }
     binderfs::teardown_binderfs(&binder_dir);

@@ -28,8 +28,7 @@ pub fn prepare_tree(root: &Path, guest_build_dir: &Path) -> io::Result<()> {
         let _ = std::os::unix::fs::symlink("system/vendor", &vendor_link);
     }
     park_vendor_hals(root)?;
-    park_offline_apks(root)?;
-    configure_software_egl(root)?;
+    configure_software_egl(root, guest_build_dir)?;
     install_guest_shims(root, guest_build_dir)?;
     let idc_dir = root.join("system/usr/idc");
     let _ = fs::create_dir_all(&idc_dir);
@@ -37,7 +36,7 @@ pub fn prepare_tree(root: &Path, guest_build_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn configure_software_egl(root: &Path) -> io::Result<()> {
+fn configure_software_egl(root: &Path, guest_build_dir: &Path) -> io::Result<()> {
     let parked = root.join("system/.wc-parked");
     fs::create_dir_all(&parked)?;
     for rel in ["system/lib/egl", "system/vendor/lib/egl", "vendor/lib/egl"] {
@@ -46,14 +45,16 @@ fn configure_software_egl(root: &Path) -> io::Result<()> {
         for entry in fs::read_dir(&egl_dir)? {
             let p = entry?.path();
             let Some(name) = p.file_name().and_then(|n| n.to_str()) else { continue };
-            let vendor_gl = name.ends_with(".so") && name != "libGLES_android.so" && (
+            let vendor_gl = name.ends_with(".so") && name != "libGLES_android.so" && !name.ends_with("_wayclassic.so") && (
                 name.starts_with("libEGL_") || name.starts_with("libGLESv1_CM_") ||
                 name.starts_with("libGLESv2_") || name.starts_with("libGLES_") ||
                 name.starts_with("libq3dtools_") || name == "eglsubAndroid.so"
             );
             if vendor_gl {
                 let dst = parked.join(format!("{}#{name}", rel.replace('/', "#")));
-                if !dst.exists() { let _ = fs::rename(&p, dst); }
+                if !dst.exists() {
+                    if fs::rename(&p, &dst).is_err() { let _ = fs::copy(&p, &dst); let _ = fs::remove_file(&p); }
+                } else { let _ = fs::remove_file(&p); }
             }
         }
     }
@@ -62,7 +63,14 @@ fn configure_software_egl(root: &Path) -> io::Result<()> {
         let cfg = egl_dir.join("egl.cfg");
         let bak = egl_dir.join("egl.cfg.rom");
         if cfg.is_file() && !bak.exists() { let _ = fs::copy(&cfg, &bak); }
-        fs::write(&cfg, "0 0 android\n")?;
+        let has_sw = egl_dir.join("libGLES_android.so").is_file();
+        let has_wc = guest_build_dir.join("arm/libEGL_wayclassic.so").is_file();
+        let body = match (has_sw, has_wc) {
+            (true, true) => "0 0 android\n0 1 wayclassic\n",
+            (false, true) => "0 0 wayclassic\n",
+            _ => "0 0 android\n",
+        };
+        fs::write(&cfg, body)?;
     }
     Ok(())
 }
@@ -94,23 +102,19 @@ fn park_vendor_hals(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-const PARK_APKS: &[&str] = &[
-    "GmsCore.apk", "S-Voice_Android_phone.apk", "SetupWizard.apk",
-    "SecSetupWizard2013.apk", "SecSetupWizard2013.odex",
-    "FmmDM.apk", "FmmDM.odex", "FmmDS.apk", "FmmDS.odex",
-];
-
-fn park_offline_apks(root: &Path) -> io::Result<()> {
+pub fn park_profile_apks(root: &Path, apks: &[&str]) -> io::Result<()> {
     let parked = root.join("system/.wc-parked");
     fs::create_dir_all(&parked)?;
     for rel in ["system/app", "system/priv-app"] {
         let dir = root.join(rel);
         if !dir.is_dir() { continue; }
-        for name in PARK_APKS {
+        for name in apks {
             let src = dir.join(name);
             if src.exists() {
                 let dst = parked.join(format!("{}#{name}", rel.replace('/', "#")));
-                if !dst.exists() { let _ = fs::rename(&src, &dst); } else { let _ = fs::remove_file(&src); }
+                if !dst.exists() {
+                    if fs::rename(&src, &dst).is_err() { let _ = fs::copy(&src, &dst); let _ = fs::remove_file(&src); }
+                } else { let _ = fs::remove_file(&src); }
             }
         }
     }
@@ -124,6 +128,9 @@ fn install_guest_shims(root: &Path, guest_build_dir: &Path) -> io::Result<()> {
         ("arm/libwc_binder32.so", "system/lib/libwc_binder32.so"),
         ("arm/gralloc.wayclassic.so", "system/lib/hw/gralloc.default.so"),
         ("arm/hwcomposer.wayclassic.so", "system/lib/hw/hwcomposer.default.so"),
+        ("arm/libEGL_wayclassic.so", "system/lib/egl/libEGL_wayclassic.so"),
+        ("arm/libGLESv1_CM_wayclassic.so", "system/lib/egl/libGLESv1_CM_wayclassic.so"),
+        ("arm/libGLESv2_wayclassic.so", "system/lib/egl/libGLESv2_wayclassic.so"),
         ("arm/wc_healthd", "system/bin/wc_healthd"),
     ];
     let arm64_pairs = [
@@ -131,6 +138,9 @@ fn install_guest_shims(root: &Path, guest_build_dir: &Path) -> io::Result<()> {
         ("arm64/libwc_shim.so", "system/lib64/libwc_shim.so"),
         ("arm64/gralloc.wayclassic.so", "system/lib64/hw/gralloc.default.so"),
         ("arm64/hwcomposer.wayclassic.so", "system/lib64/hw/hwcomposer.default.so"),
+        ("arm64/libEGL_wayclassic.so", "system/lib64/egl/libEGL_wayclassic.so"),
+        ("arm64/libGLESv1_CM_wayclassic.so", "system/lib64/egl/libGLESv1_CM_wayclassic.so"),
+        ("arm64/libGLESv2_wayclassic.so", "system/lib64/egl/libGLESv2_wayclassic.so"),
     ];
     let has_64 = root.join("system/lib64").is_dir() || root.join("system/bin/linker64").is_file();
     let iter = arm_pairs.iter().chain(if has_64 { arm64_pairs.iter() } else { [].iter() });

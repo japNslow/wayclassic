@@ -83,6 +83,19 @@ fn build_qemu_cmd(
     cmd
 }
 
+/// Launch the host GLES 2.0 Mesa server (`wayclassic-gl`) forced onto Intel/AMD Mesa iGPU.
+pub fn spawn_gl_server(gl_bin: &Path, sock_path: &Path) -> io::Result<Child> {
+    Command::new(gl_bin)
+        .arg(sock_path)
+        .env_remove("__NV_PRIME_RENDER_OFFLOAD")
+        .env_remove("__VK_LAYER_NV_optimus")
+        .env_remove("DRI_PRIME")
+        .env("MESA_LOADER_DRIVER_OVERRIDE", "iris")
+        .env("__GLX_VENDOR_LIBRARY_NAME", "mesa")
+        .env("__EGL_VENDOR_LIBRARY_FILENAMES", "/usr/share/glvnd/egl_vendor.d/50_mesa.json")
+        .spawn()
+}
+
 /// Launch the host SDL2 display viewer forced onto Intel/AMD Mesa iGPU (completely bypassing NVIDIA).
 pub fn spawn_display(display_bin: &Path, fb_path: &Path, input_sock: &Path, title: &str) -> io::Result<Child> {
     Command::new(display_bin)

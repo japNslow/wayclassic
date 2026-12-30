@@ -19,7 +19,12 @@ Target: Samsung Galaxy S3 Neo `GT-I9301I`, Android 4.4.2 TouchWiz (`KOT49H.I9301
 - **Full Android 4.4.2 System Stack & Live TouchWiz Desktop**:
   - `guest/wc_healthd.c` sends the 17-field Samsung `BatteryProperties` Parcel callback (`100%` charging in live status bar).
   - `mediaserver` (`audio.primary.default.so`), `keystore` (`keystore.default.so`), `drmserver`, `installd`, `SystemUI` (`PhoneStatusBar` + clock + battery), and **TouchWiz Easy Home Desktop** (Clock, Weather, Calendar widgets, Camera/Gallery/Internet/Phone/Contacts/Messages icons) run live with interactive mouse/touch input.
+- **Modular ROM Profiles (`src/runtime/profiles.rs`) & Initial OpenGL ES 2.0 Bridge (`wayclassic-gl`, WIP)**:
+  - Separated OS-family quirks (`TouchWiz`, `Miui`, `Generic`) out of the core runtime.
+  - Added host Mesa Intel Iris Xe surfaceless GLES 2.0 server (`glserver/wayclassic_gl.c`) + ARM32/ARM64 guest `libEGL_wayclassic.so`, `libGLESv1_CM_wayclassic.so`, `libGLESv2_wayclassic.so` (`ANativeWindow` `0x5f776e64` swap + dynamic FBO resize).
+  - Verified live: `SurfaceFlinger` / `HWUI` load `wayclassic-gl` on `Mesa Intel(R) Iris(R) Xe Graphics`, `SecLauncher3` (`ShadowGen`) no longer crashes on `eglConfig`, and `HWUI` renders initial RGBA UI textures (StatusBar icons).
 
-### Next Up (`v0.2.2`)
-- Software OpenGL ES 2.0 (`EGL_OPENGL_ES2_BIT` via SwiftShader/Mesa) for `SecLauncher3` (`ShadowGen`) and `Gallery`.
-- Host audio output (PipeWire/SDL2) including `PowerOn.ogg` boot sound and UI click sounds.
+### WIP / Not Finished Yet
+- **OpenGL ES 2.0 `HWUI` rendering & performance**: font glyph textures (`GL_ALPHA` atlas) and `SecLauncher3` foreground content still render incomplete/white; `eglSwapBuffers` `glReadPixels` path needs optimization (shared `memfd` / dirty-rect or DMA-BUF).
+- **Qualcomm `libloc_eng.so` CPU loop**: `loc_api_server_proc` still spins ~40% CPU in `system_server` (opens `gpsone_loc_api_q` outside standard `open()` interposition).
+- **Audio output**: host PipeWire/SDL2 audio playback (including `PowerOn.ogg` boot sound and UI click sounds) not wired yet.
