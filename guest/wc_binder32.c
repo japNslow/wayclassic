@@ -155,7 +155,7 @@ static int b_connect(int is_main) {
         errno = e; return -1;
     }
     struct c_hello hi = { { OP_HELLO, 0, 0, (unsigned)geteuid() }, (unsigned)getpid(), (unsigned)syscall(SYS_gettid), (unsigned)is_main, 0 };
-    if (send(s, &hi, sizeof(hi), MSG_NOSIGNAL) != (ssize_t)sizeof(hi)) { close(s); return -1; }
+    if (write(s, &hi, sizeof(hi)) != (ssize_t)sizeof(hi)) { close(s); return -1; }
     return s;
 }
 
@@ -380,7 +380,7 @@ static int b_write_read(int bfd, bwr32_t *bwr) {
     if (blen > 0) { b_send_bcs(s, bcs, blen, (!sent_with_read && rrem) ? rrem : 0); if (!sent_with_read && rrem) sent_with_read = 1; }
     if (!sent_with_read && rrem > 0) {
         struct c_hdr h = { OP_READ, F_READ, rrem, (unsigned)geteuid() };
-        if (send(s, &h, sizeof(h), MSG_NOSIGNAL) <= 0) return -EIO;
+        if (write(s, &h, sizeof(h)) <= 0) return -EIO;
         sent_with_read = 1;
     }
     if (sent_with_read && rrem > 0) {
@@ -393,6 +393,8 @@ static int b_write_read(int bfd, bwr32_t *bwr) {
     return 0;
 }
 
+#include "wc_evdev.h"
+
 static int raw_open(const char *path, int flags, mode_t mode) {
     return (int)syscall(SYS_openat, AT_FDCWD, path, flags, mode);
 }
@@ -400,14 +402,24 @@ static int raw_open(const char *path, int flags, mode_t mode) {
 static int handle_open(const char *path, int flags, mode_t mode) {
     if (path && strcmp(path, "/proc/self/task") == 0) path = "/dev/wc_task";
     if (path && strncmp(path, "/dev/log/", 9) == 0) flags |= O_APPEND;
-    if (path && strcmp(path, "/dev/ashmem") == 0) return (int)syscall(__NR_memfd_create, "wc_ashmem", 0);
+    if (path && strcmp(path, "/dev/ashmem") == 0) {
+        int mfd = (int)syscall(__NR_memfd_create, "wc_ashmem", 0);
+        if (mfd >= 0 && mfd < 1024) { is_binder_fd[mfd] = 0; g_evdev_fd[mfd] = 0; }
+        return mfd;
+    }
+    if (path && strcmp(path, "/dev/input/event0") == 0) {
+        int efd = wc_evdev_open();
+        if (efd >= 0) return efd;
+    }
     if (path && strcmp(path, "/dev/binder") == 0) {
         if (getenv("WC_DEBUG")) wc_init_debug();
         int fd = b_connect(1);
         if (getenv("WC_DEBUG")) wc_log("wc_binder32: open(/dev/binder) -> fd=%d\n", fd);
-        if (fd >= 0 && fd < 1024) { is_binder_fd[fd] = 1; return fd; }
+        if (fd >= 0 && fd < 1024) { is_binder_fd[fd] = 1; g_evdev_fd[fd] = 0; return fd; }
     }
-    return raw_open(path, flags, mode);
+    int r = raw_open(path, flags, mode);
+    if (r >= 0 && r < 1024) { is_binder_fd[r] = 0; g_evdev_fd[r] = 0; }
+    return r;
 }
 
 int open(const char *path, int flags, ...) {
@@ -442,6 +454,9 @@ void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off) {
 int ioctl(int fd, int req, ...) {
     va_list ap; va_start(ap, req); void *arg = va_arg(ap, void *); va_end(ap);
     unsigned long areq = (unsigned long)(uint32_t)req;
+    if (fd >= 0 && fd < 1024 && g_evdev_fd[fd] && (areq & 0xFF00UL) == 0x4500UL) {
+        return wc_evdev_ioctl(areq, arg);
+    }
     if ((areq & 0xFF00UL) == 0x7700UL) { /* ashmem ioctls on memfd */
         if (areq == 0x40047703UL) return ftruncate(fd, (off_t)(size_t)(uintptr_t)arg);
         if (areq == 0x00007704UL) { struct stat st; return fstat(fd, &st) == 0 ? (int)st.st_size : -1; }

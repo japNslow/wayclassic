@@ -67,6 +67,36 @@ static void hwc_blit_layer(uint8_t *dst, uint32_t dw, uint32_t dh, const hwc_lay
     if (bw <= 0 || bh <= 0) return;
     const uint8_t *src = (const uint8_t *)wh->base;
     int blend = (l->blending == 0x0105 || l->blending == 0x0405);
+    int fast11 = (sw == bw && sh == bh && (wh->format == 1 || wh->format == 2));
+    if (fast11) {
+        size_t copy_w = (size_t)(x1 - x0);
+        int ox = sx0 + (x0 - l->displayFrame.left), oy = sy0 + (y0 - l->displayFrame.top);
+        for (int y = y0; y < y1; y++, oy++) {
+            if (oy < 0 || oy >= (int)wh->height) continue;
+            const uint8_t *srow = src + ((size_t)oy * wh->stride + (size_t)ox) * 4;
+            uint8_t *drow = dst + ((size_t)y * dw + (size_t)x0) * 4;
+            if (!blend || wh->format == 2) { memcpy(drow, srow, copy_w * 4); continue; }
+            for (size_t i = 0; i < copy_w; i++) {
+                const uint8_t *sp = srow + i * 4;
+                uint8_t a = sp[3];
+                if (a == 0) continue;
+                uint8_t *dp = drow + i * 4;
+                if (a == 255) { memcpy(dp, sp, 4); continue; }
+                uint32_t ia = 256u - a;
+                if (l->blending == 0x0105) {
+                    dp[0] = (uint8_t)(sp[0] + ((dp[0] * ia) >> 8));
+                    dp[1] = (uint8_t)(sp[1] + ((dp[1] * ia) >> 8));
+                    dp[2] = (uint8_t)(sp[2] + ((dp[2] * ia) >> 8));
+                } else {
+                    dp[0] = (uint8_t)((sp[0] * a + dp[0] * ia) >> 8);
+                    dp[1] = (uint8_t)((sp[1] * a + dp[1] * ia) >> 8);
+                    dp[2] = (uint8_t)((sp[2] * a + dp[2] * ia) >> 8);
+                }
+                dp[3] = 255;
+            }
+        }
+        return;
+    }
     for (int y = y0; y < y1; y++) {
         int sy = sy0 + (y - l->displayFrame.top) * sh / bh;
         if (sy < 0 || sy >= (int)wh->height) continue;
@@ -77,9 +107,7 @@ static void hwc_blit_layer(uint8_t *dst, uint32_t dw, uint32_t dh, const hwc_lay
             uint8_t r, g, b, a = 255;
             if (wh->format == 4) {
                 uint16_t p = ((const uint16_t *)src)[(size_t)sy * wh->stride + (size_t)sx];
-                r = (uint8_t)(((p >> 11) & 31) * 255 / 31);
-                g = (uint8_t)(((p >> 5) & 63) * 255 / 63);
-                b = (uint8_t)((p & 31) * 255 / 31);
+                r = (uint8_t)(((p >> 11) & 31) << 3); g = (uint8_t)(((p >> 5) & 63) << 2); b = (uint8_t)((p & 31) << 3);
             } else {
                 const uint8_t *sp = src + ((size_t)sy * wh->stride + (size_t)sx) * 4;
                 if (wh->format == 5) { b = sp[0]; g = sp[1]; r = sp[2]; a = sp[3]; }
@@ -87,11 +115,12 @@ static void hwc_blit_layer(uint8_t *dst, uint32_t dw, uint32_t dh, const hwc_lay
             }
             uint8_t *dp = drow + (size_t)x * 4;
             if (blend && a < 255) {
-                uint32_t ia = 255 - a;
+                if (a == 0) continue;
+                uint32_t ia = 256u - a;
                 if (l->blending == 0x0105) {
-                    dp[0] = (uint8_t)(r + (dp[0] * ia) / 255); dp[1] = (uint8_t)(g + (dp[1] * ia) / 255); dp[2] = (uint8_t)(b + (dp[2] * ia) / 255);
+                    dp[0] = (uint8_t)(r + ((dp[0] * ia) >> 8)); dp[1] = (uint8_t)(g + ((dp[1] * ia) >> 8)); dp[2] = (uint8_t)(b + ((dp[2] * ia) >> 8));
                 } else {
-                    dp[0] = (uint8_t)((r * a + dp[0] * ia) / 255); dp[1] = (uint8_t)((g * a + dp[1] * ia) / 255); dp[2] = (uint8_t)((b * a + dp[2] * ia) / 255);
+                    dp[0] = (uint8_t)((r * a + dp[0] * ia) >> 8); dp[1] = (uint8_t)((g * a + dp[1] * ia) >> 8); dp[2] = (uint8_t)((b * a + dp[2] * ia) >> 8);
                 }
                 dp[3] = 255;
             } else { dp[0] = r; dp[1] = g; dp[2] = b; dp[3] = 255; }

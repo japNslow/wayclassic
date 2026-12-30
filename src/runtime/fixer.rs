@@ -12,6 +12,7 @@ const BASE_DIRS: &[&str] = &[
 
 const PARK_HAL_PREFIXES: &[&str] = &[
     "gralloc.", "hwcomposer.", "overlay.", "copybit.", "sensors.", "camera.", "gps.", "nfc.", "lights.",
+    "audio.primary.", "keystore.", "power.",
 ];
 
 pub fn prepare_tree(root: &Path, guest_build_dir: &Path) -> io::Result<()> {
@@ -27,8 +28,12 @@ pub fn prepare_tree(root: &Path, guest_build_dir: &Path) -> io::Result<()> {
         let _ = std::os::unix::fs::symlink("system/vendor", &vendor_link);
     }
     park_vendor_hals(root)?;
+    park_offline_apks(root)?;
     configure_software_egl(root)?;
     install_guest_shims(root, guest_build_dir)?;
+    let idc_dir = root.join("system/usr/idc");
+    let _ = fs::create_dir_all(&idc_dir);
+    let _ = fs::write(idc_dir.join("wayclassic_touch.idc"), "touch.deviceType = touchScreen\ntouch.orientationAware = 1\n");
     Ok(())
 }
 
@@ -71,10 +76,41 @@ fn park_vendor_hals(root: &Path) -> io::Result<()> {
         for entry in fs::read_dir(&dir)? {
             let path = entry?.path();
             let name = match path.file_name().and_then(|n| n.to_str()) { Some(n) => n, None => continue };
-            if !name.ends_with(".so") || name.ends_with(".default.so") || name.ends_with(".wayclassic.so") { continue; }
-            if PARK_HAL_PREFIXES.iter().any(|p| name.starts_with(p)) {
+            let is_busy_gps = name == "gps.default.so" || name == "flp.default.so";
+            if !name.ends_with(".so") || (!is_busy_gps && (name.ends_with(".default.so") || name.ends_with(".wayclassic.so"))) { continue; }
+            if is_busy_gps || PARK_HAL_PREFIXES.iter().any(|p| name.starts_with(p)) {
                 let dst = parked.join(format!("{}#{}", rel.replace('/', "#"), name));
-                if !dst.exists() { let _ = fs::rename(&path, dst); }
+                if !dst.exists() {
+                    if fs::rename(&path, &dst).is_err() {
+                        let _ = fs::copy(&path, &dst);
+                        let _ = fs::remove_file(&path);
+                    }
+                } else {
+                    let _ = fs::remove_file(&path);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+const PARK_APKS: &[&str] = &[
+    "GmsCore.apk", "S-Voice_Android_phone.apk", "SetupWizard.apk",
+    "SecSetupWizard2013.apk", "SecSetupWizard2013.odex",
+    "FmmDM.apk", "FmmDM.odex", "FmmDS.apk", "FmmDS.odex",
+];
+
+fn park_offline_apks(root: &Path) -> io::Result<()> {
+    let parked = root.join("system/.wc-parked");
+    fs::create_dir_all(&parked)?;
+    for rel in ["system/app", "system/priv-app"] {
+        let dir = root.join(rel);
+        if !dir.is_dir() { continue; }
+        for name in PARK_APKS {
+            let src = dir.join(name);
+            if src.exists() {
+                let dst = parked.join(format!("{}#{name}", rel.replace('/', "#")));
+                if !dst.exists() { let _ = fs::rename(&src, &dst); } else { let _ = fs::remove_file(&src); }
             }
         }
     }

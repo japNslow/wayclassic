@@ -33,7 +33,7 @@ fn reply_for(line: &str) -> String {
     if cmd == "volume" && sub == "list" {
         return format!("110 {seq} 0 sdcard /mnt/sdcard 4\0200 {seq} Volumes listed.\0");
     }
-    format!("200 {seq} OK\0")
+    format!("200 {seq} 0\0")
 }
 
 fn spawn_one(sock_path: std::path::PathBuf, stop: Arc<AtomicBool>) -> io::Result<JoinHandle<()>> {

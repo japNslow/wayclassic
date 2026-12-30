@@ -59,7 +59,7 @@ pub fn spawn_prop_event_loop(
         while let Ok(ev) = rx.recv() {
             match ev {
                 PropEvent::CtlStart(name) => {
-                    if name == "powersnd" { continue; }
+                    if name == "powersnd" || name == "sdumpstate" { continue; }
                     if let Some(spec) = resolve_ctl_service(&name, &svcs, &root) {
                         match runner::spawn_guest_service(&root, &run_dir, &meta, &fb_path, b32_sock.as_deref(), &spec) {
                             Ok(ch) => { println!("  [+] ctl.start {name} (pid {})", ch.id()); children.lock().unwrap().push((name, ch)); }

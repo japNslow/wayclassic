@@ -37,6 +37,28 @@ static void send_reply(int fd, uint32_t buf_ptr, const uint8_t *data, size_t dsz
     ioctl(fd, BINDER_WRITE_READ, &bwr);
 }
 
+static void notify_battery_listener(int fd, uint32_t handle) {
+    uint8_t p[256]; size_t o = 0;
+    o = put_u32(p, o, 0);
+    o = put_s16(p, o, "android.os.IBatteryPropertiesListener");
+    o = put_u32(p, o, 1); /* non-null BatteryProperties */
+    const uint32_t head11[11] = { 1, 0, 0, 2, 2, 1, 100, 4200, 500, 1000, 250 };
+    for (int i = 0; i < 11; i++) o = put_u32(p, o, head11[i]);
+    o = put_s16(p, o, "Li-ion");
+    const uint32_t tail5[5] = { 4, 500, 1, 0, 0 };
+    for (int i = 0; i < 5; i++) o = put_u32(p, o, tail5[i]);
+
+    uint8_t wb[80]; size_t wo = 0;
+    wo = put_u32(wb, wo, 0x40046305U); /* BC_ACQUIRE */
+    wo = put_u32(wb, wo, handle);
+    btd_t tx = { 0 }; tx.target = handle; tx.code = 1; tx.flags = 1; /* TF_ONE_WAY */
+    tx.dsz = (uint32_t)o; tx.buf = (uint32_t)(uintptr_t)p;
+    wo = put_u32(wb, wo, BC_TRANSACTION); memcpy(wb + wo, &tx, sizeof(tx)); wo += sizeof(tx);
+    bwr_t bwr = { (uint32_t)wo, 0, (uint32_t)(uintptr_t)wb, 0, 0, 0 };
+    int rc = ioctl(fd, BINDER_WRITE_READ, &bwr);
+    fprintf(stderr, "wc_healthd: notified listener handle=%u rc=%d\n", handle, rc);
+}
+
 int main(void) {
     int fd = open("/dev/binder", O_RDWR | O_CLOEXEC);
     if (fd < 0) return 1;
@@ -69,9 +91,18 @@ int main(void) {
             uint32_t cmd; memcpy(&cmd, rb + pos, 4); pos += 4;
             if (cmd == BR_TRANSACTION && pos + sizeof(btd_t) <= bwr.rc) {
                 btd_t rx; memcpy(&rx, rb + pos, sizeof(rx)); pos += sizeof(rx);
+                uint32_t listener_handle = 0; int has_listener = 0;
+                if (rx.code == 1 && rx.osz >= 4 && rx.buf && rx.offs) {
+                    uint32_t off0 = *(const uint32_t *)(uintptr_t)rx.offs;
+                    if (off0 + sizeof(fbo_t) <= rx.dsz) {
+                        fbo_t fo; memcpy(&fo, (const uint8_t *)(uintptr_t)rx.buf + off0, sizeof(fo));
+                        listener_handle = fo.binder; has_listener = 1;
+                    }
+                }
                 uint8_t rep[128]; size_t ro = 0;
                 if (rx.code == 1598968902U) ro = put_s16(rep, 0, "android.os.IBatteryPropertiesRegistrar");
                 else { ro = put_u32(rep, 0, 0); ro = put_u32(rep, ro, 0); ro = put_u32(rep, ro, 1); ro = put_u32(rep, ro, 100); ro = put_u32(rep, ro, 0); }
+                if (has_listener) notify_battery_listener(fd, listener_handle);
                 if (!(rx.flags & 1)) send_reply(fd, rx.buf, rep, ro);
             }
         }

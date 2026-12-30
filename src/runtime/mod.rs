@@ -27,8 +27,8 @@ fn find_asset(rel: &str) -> PathBuf {
     let local = PathBuf::from(rel);
     if local.exists() { return local; }
     if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let p = dir.join(rel);
+        for anc in exe.ancestors().skip(1).take(4) {
+            let p = anc.join(rel);
             if p.exists() { return p; }
         }
     }
@@ -36,6 +36,18 @@ fn find_asset(rel: &str) -> PathBuf {
 }
 
 pub fn run_vm(id: &str, dry_run: bool) -> io::Result<()> {
+    if !namespace::in_pidns() && namespace::pidns_supported() {
+        if let Ok(exe) = std::env::current_exe() {
+            let mut cmd = Command::new("unshare");
+            cmd.args(["-Urmpf", "--mount-proc", "--"]).arg(exe).arg("run").arg(id);
+            if dry_run { cmd.arg("--dry-run"); }
+            let st = cmd.env("WAYCLASSIC_IN_PIDNS", "1").status()?;
+            if !st.success() {
+                return Err(io::Error::new(io::ErrorKind::Other, format!("container exited with {st}")));
+            }
+            return Ok(());
+        }
+    }
     let paths = ImagePaths::for_id(id);
     let meta = load_meta(&paths.meta_file)?;
     println!("Starting wayclassic container '{}' — {} (Android {} / API {}, {}, binder={})",
@@ -43,6 +55,10 @@ pub fn run_vm(id: &str, dry_run: bool) -> io::Result<()> {
 
     let root = overlay::mount_overlay(&paths)?;
     fixer::prepare_tree(&root, &find_asset("build/guest"))?;
+    if namespace::in_pidns() {
+        let qbin = if meta.abi == "arm64-v8a" { "qemu-aarch64" } else { "qemu-arm" };
+        namespace::setup_container_mounts(&root, &paths.run, qbin);
+    }
     let mut props = prop::load_build_prop(&root);
     supervisor::apply_touchwiz_props(&mut props);
     let (prop_tx, prop_rx) = mpsc::channel();
@@ -72,8 +88,9 @@ pub fn run_vm(id: &str, dry_run: bool) -> io::Result<()> {
 
     let fb_path = paths.run.join("fb0");
     let input_sock = paths.run.join("input.sock");
+    let evdev_sock = paths.run.join("event0.sock");
     let _fb = init_fb_file(&fb_path, meta.width, meta.height)?;
-    let input_srv = input::start_input_server(&input_sock, &root.join("dev/input/event0"), meta.abi == "arm64-v8a").ok();
+    let input_srv = input::start_input_server(&input_sock, &evdev_sock, &root.join("dev/input/event0"), meta.abi == "arm64-v8a").ok();
     let display_bin = find_asset("build/wayclassic-display");
     let mut display_child = if display_bin.is_file() {
         Some(runner::spawn_display(&display_bin, &fb_path, &input_sock, &format!("wayclassic 0.2.1 — {}", meta.name))?)

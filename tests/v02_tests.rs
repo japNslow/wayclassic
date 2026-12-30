@@ -44,6 +44,14 @@ fn test_cpio_prop_area_and_elf_detection() {
     let v1 = prop_area::build_prop_area(19, &props);
     assert_eq!(u32::from_le_bytes(v1[12..16].try_into().unwrap()), prop_area::PROP_VERSION_V1);
     assert_eq!(u32::from_le_bytes(v1[0..4].try_into().unwrap()), 1);
+    // V1 TOC starts at byte 32: upper 8 bits = key len (16), lower 24 bits = info offset (1024).
+    assert_eq!(u32::from_le_bytes(v1[32..36].try_into().unwrap()), (16 << 24) | 1024);
+    let pf = std::env::temp_dir().join("wc_test_props");
+    assert_eq!(prop_area::write_prop_area(&pf, 19, &props).unwrap(), 1);
+    props.insert("sys.boot_completed".into(), "1".into());
+    assert_eq!(prop_area::write_prop_area(&pf, 19, &props).unwrap(), 2);
+    assert_eq!(std::fs::metadata(&pf).unwrap().len(), prop_area::PROP_AREA_SIZE as u64);
+    let _ = std::fs::remove_file(&pf);
     let v2 = prop_area::build_prop_area(30, &props);
     assert_eq!(u32::from_le_bytes(v2[12..16].try_into().unwrap()), prop_area::PROP_VERSION_V2);
 

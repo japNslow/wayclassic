@@ -2,14 +2,72 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/un.h>
 #include <unistd.h>
+
+#if defined(__aarch64__)
+#define WC_QEMU_BIN "/usr/bin/qemu-aarch64"
+#else
+#define WC_QEMU_BIN "/usr/bin/qemu-arm"
+#endif
+
+int execve(const char *path, char *const argv[], char *const envp[]) {
+    long r = syscall(SYS_execve, path, argv, envp);
+    if (r == 0 || errno != ENOEXEC || !path || strcmp(path, WC_QEMU_BIN) == 0) return (int)r;
+    size_t argc = 0, envc = 0;
+    while (argv && argv[argc]) argc++;
+    while (envp && envp[envc]) envc++;
+    char **nargv = (char **)malloc((argc + 12) * sizeof(char *));
+    char **nenvp = (char **)malloc((envc + 1) * sizeof(char *));
+    if (!nargv || !nenvp) { free(nargv); free(nenvp); errno = ENOMEM; return -1; }
+    size_t na = 0, ne = 0;
+    nargv[na++] = (char *)WC_QEMU_BIN;
+    nargv[na++] = "-0";
+    nargv[na++] = (argc > 0 && argv[0]) ? argv[0] : (char *)path;
+    for (size_t i = 0; i < envc; i++) {
+        if (!strncmp(envp[i], "LD_PRELOAD=", 11) || !strncmp(envp[i], "LD_LIBRARY_PATH=", 16)) {
+            nargv[na++] = "-E";
+            nargv[na++] = envp[i];
+        } else {
+            nenvp[ne++] = envp[i];
+        }
+    }
+    nenvp[ne] = NULL;
+    nargv[na++] = (char *)path;
+    for (size_t i = 1; i < argc; i++) nargv[na++] = argv[i];
+    nargv[na] = NULL;
+    r = syscall(SYS_execve, WC_QEMU_BIN, nargv, nenvp);
+    int saved = errno;
+    free(nargv); free(nenvp);
+    errno = saved;
+    return (int)r;
+}
+
+extern char **environ;
+int execv(const char *path, char *const argv[]) { return execve(path, argv, environ); }
+int execl(const char *path, const char *arg, ...) {
+    char *argv[64];
+    int i = 0;
+    va_list ap;
+    va_start(ap, arg);
+    argv[i++] = (char *)arg;
+    while (arg && i < 63) {
+        char *a = va_arg(ap, char *);
+        argv[i++] = a;
+        if (!a) break;
+    }
+    va_end(ap);
+    argv[63] = NULL;
+    return execve(path, argv, environ);
+}
 
 /* Prevent guest Android services from rebooting the host or failing on privileged syscalls inside userns. */
 int reboot(int cmd) { (void)cmd; return 0; }
