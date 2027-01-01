@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub struct Check {
@@ -23,7 +23,19 @@ fn which_ver(bin: &str, flag: &str) -> Option<String> {
     Some(line.trim().to_string())
 }
 
+fn find_display_bin() -> Option<PathBuf> {
+    let local = PathBuf::from("build/wayclassic-display");
+    if local.exists() { return Some(local); }
+    let exe = std::env::current_exe().ok()?;
+    for anc in exe.ancestors().skip(1).take(4) {
+        let p = anc.join("build/wayclassic-display");
+        if p.exists() { return Some(p); }
+    }
+    None
+}
+
 pub fn run_doctor() -> bool {
+    let disp = find_display_bin();
     let checks = vec![
         Check { name: "Kernel binderfs", ok: has_fs("binder"), detail: "nodev binder in /proc/filesystems".into(), required: true },
         Check { name: "Kernel overlayfs", ok: has_fs("overlay"), detail: "nodev overlay in /proc/filesystems".into(), required: true },
@@ -33,7 +45,7 @@ pub fn run_doctor() -> bool {
         Check { name: "brotli", ok: which_ver("brotli", "--version").is_some(), detail: which_ver("brotli", "--version").unwrap_or_else(|| "missing".into()), required: false },
         Check { name: "unzip", ok: which_ver("unzip", "-v").is_some(), detail: which_ver("unzip", "-v").unwrap_or_else(|| "missing".into()), required: true },
         Check { name: "Mesa / Intel iGPU", ok: Path::new("/usr/share/glvnd/egl_vendor.d/50_mesa.json").exists(), detail: if Path::new("/usr/share/vulkan/icd.d/intel_icd.json").exists() { "Mesa EGL + Intel ANV ready (NVIDIA bypassed)".into() } else { "Mesa EGL check".into() }, required: false },
-        Check { name: "SDL2 display binary", ok: Path::new("build/wayclassic-display").exists(), detail: if Path::new("build/wayclassic-display").exists() { "build/wayclassic-display".into() } else { "run `make display`".into() }, required: false },
+        Check { name: "SDL2 display binary", ok: disp.is_some(), detail: disp.map(|p| p.display().to_string()).unwrap_or_else(|| "run `make display`".into()), required: false },
     ];
     println!("wayclassic doctor — Linux host readiness\n");
     let mut all_req = true;

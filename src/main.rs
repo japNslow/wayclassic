@@ -5,7 +5,7 @@ use wayclassic::{doctor, importer, protocol, runtime, store};
 
 fn usage() {
     eprintln!(
-        "wayclassic 0.2.0 — Waydroid-inspired Linux runner for classic ARM32 & ARM64 Android\n\n\
+        "wayclassic {} — Waydroid-inspired Linux runner for classic ARM32 & ARM64 Android\n\n\
          Usage:\n  \
            wayclassic doctor                              Check binderfs, overlayfs, qemu-arm/aarch64, Intel iGPU\n  \
            wayclassic import <rom.zip|img> [id]           Import CWM/TWRP/OTA ZIP or sparse/raw image\n  \
@@ -21,7 +21,8 @@ fn usage() {
            wayclassic snapshot <id> <name>                Save an overlayfs /data snapshot\n  \
            wayclassic restore <id> <name>                 Restore a saved snapshot\n  \
            wayclassic delete <id>                         Remove an imported image\n  \
-           wayclassic demo-display                        Open SDL2 framebuffer test on Intel iGPU"
+           wayclassic demo-display                        Open SDL2 framebuffer test on Intel iGPU",
+        env!("CARGO_PKG_VERSION")
     );
 }
 
