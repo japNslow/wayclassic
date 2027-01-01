@@ -7,3 +7,5 @@
 *.zip
 wayclassic-display
 .DS_Store
+
+__pycache__/

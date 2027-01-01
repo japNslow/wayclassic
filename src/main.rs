@@ -15,6 +15,7 @@ fn usage() {
            wayclassic shell <id> [cmd...]                 Run Android shell/command (auto arm32/arm64)\n  \
            wayclassic app <id> <app.apk> [class|activity] Launch 32-bit/64-bit APK or Dalvik class\n  \
            wayclassic install <id> <app.apk>              Install APK via guest PackageManager\n  \
+           wayclassic record <id> start|stop|toggle       Control screen recording (F9)\n  \
            wayclassic call <id> <number>                  Trigger an incoming phone call on virtual SIM\n  \
            wayclassic sms <id> <from> <text>              Deliver an incoming SMS (UTF-8 / Cyrillic) to virtual SIM\n  \
            wayclassic snapshot <id> <name>                Save an overlayfs /data snapshot\n  \
@@ -66,6 +67,14 @@ fn dispatch(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         "install" if args.len() >= 3 => runtime::install_apk(&args[1], Path::new(&args[2])).map_err(Into::into),
+        "record" if args.len() == 3 && matches!(args[2].as_str(), "start" | "stop" | "toggle") => {
+            let paths = store::ImagePaths::for_id(&args[1]);
+            let sock = std::os::unix::net::UnixDatagram::unbound()?;
+            sock.set_nonblocking(true)?;
+            sock.send_to(args[2].as_bytes(), paths.run.join("fb0.rec"))?;
+            println!("Recording request sent. Output directory: {}", paths.shared.join("Movies/ScreenRecorder").display());
+            Ok(())
+        }
         "call" if args.len() >= 3 => {
             let sock = store::ImagePaths::for_id(&args[1]).run.join("modem.sock");
             runtime::rild::send_modem_cmd(&sock, &format!("CALL {}", args[2]))?;

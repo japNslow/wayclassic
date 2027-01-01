@@ -84,3 +84,56 @@ fn test_ril_pdu_and_virtual_sim() {
     srv.stop();
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn legacy_radio_stays_gsm_and_uses_pre_ims_sim_status() {
+    use std::io::Read;
+    use wayclassic::runtime::rild;
+
+    fn frame(s: &mut UnixStream) -> Vec<i32> {
+        let mut size = [0; 4];
+        s.read_exact(&mut size).unwrap();
+        let mut data = vec![0; u32::from_be_bytes(size) as usize];
+        s.read_exact(&mut data).unwrap();
+        data.chunks_exact(4).map(|w| i32::from_le_bytes(w.try_into().unwrap())).collect()
+    }
+    fn request(s: &mut UnixStream, words: &[i32]) {
+        s.write_all(&((words.len() * 4) as u32).to_be_bytes()).unwrap();
+        for word in words { s.write_all(&word.to_le_bytes()).unwrap(); }
+    }
+
+    let root = tmp_dir("ril_gb");
+    let srv = rild::start_rild_for_api(&root, &root.join("modem.sock"), false, 10).unwrap();
+    let mut s = UnixStream::connect(root.join("dev/socket/rild")).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    assert_eq!(frame(&mut s), [1, 1000, 0]);
+    assert_eq!(frame(&mut s), [1, 1019]);
+    assert_eq!(frame(&mut s), [1, 1002]);
+    for (token, power, state) in [(7, 1, 4), (8, 0, 0)] {
+        request(&mut s, &[23, token, 1, power]);
+        assert_eq!(frame(&mut s), [0, token, 0]);
+        assert_eq!(frame(&mut s), [1, 1000, state]);
+        assert_eq!(frame(&mut s), [1, 1019]);
+        assert_eq!(frame(&mut s), [1, 1002]);
+    }
+    request(&mut s, &[1, 9]);
+    assert_eq!(&frame(&mut s)[..10], &[0, 9, 0, 1, 0, 0, -1, 1, 2, 5]);
+    drop(s);
+    srv.stop();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn kitkat_codec_registry_and_wake_keys_survive_repeated_boot() {
+    use wayclassic::runtime::fixer::prepare_tree;
+    let root = tmp_dir("kitkat");
+    fs::create_dir_all(root.join("system/etc")).unwrap();
+    fs::write(root.join("system/etc/media_codecs.xml"), "vorbis").unwrap();
+    for _ in 0..2 {
+        prepare_tree(&root, &root.join("guest"), 19).unwrap();
+        assert_eq!(fs::read_to_string(root.join("etc/media_codecs.xml")).unwrap(), "vorbis");
+        let kl = fs::read_to_string(root.join("system/usr/keylayout/wayclassic_touch.kl")).unwrap();
+        assert!(kl.lines().any(|line| line == "key 116 POWER WAKE"));
+    }
+    fs::remove_dir_all(root).unwrap();
+}

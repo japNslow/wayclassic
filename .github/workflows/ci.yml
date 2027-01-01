@@ -14,16 +14,16 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install SDL2 dev packages
-        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev pkg-config ffmpeg
 
-      - name: Run Rust unit tests
-        run: cargo test --verbose
+      - name: Run Rust and native guest tests
+        run: make test
 
       - name: Build Rust CLI (release)
         run: cargo build --release
 
-      - name: Build SDL2 display viewer
-        run: make display
+      - name: Test SDL2 display and audio recording
+        run: make test-record
 
       - name: Build userspace binderd daemon
         run: make binderd

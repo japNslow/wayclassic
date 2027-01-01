@@ -24,6 +24,19 @@ pub fn prepare_tree(root: &Path, guest_build_dir: &Path, api: u32) -> io::Result
         if !f.exists() { let _ = fs::write(&f, b""); }
     }
     setup_virtual_sysfs(root)?;
+    // We skip init.rc. Stagefright opens /etc/media_codecs.xml even on ROMs
+    // that store the decoder registry under /system/etc.
+    let etc = root.join("etc");
+    if root.join("system/etc").is_dir() {
+        if !etc.is_symlink() && !etc.exists() {
+            std::os::unix::fs::symlink("system/etc", &etc)?;
+        } else if !etc.is_symlink() && etc.is_dir() {
+            let codecs = etc.join("media_codecs.xml");
+            if root.join("system/etc/media_codecs.xml").is_file() && !codecs.is_symlink() && !codecs.exists() {
+                std::os::unix::fs::symlink("../system/etc/media_codecs.xml", codecs)?;
+            }
+        }
+    }
     let vendor_link = root.join("vendor");
     if !vendor_link.exists() && root.join("system/vendor").is_dir() {
         let _ = std::os::unix::fs::symlink("system/vendor", &vendor_link);
@@ -38,6 +51,18 @@ pub fn prepare_tree(root: &Path, guest_build_dir: &Path, api: u32) -> io::Result
     let idc_dir = root.join("system/usr/idc");
     let _ = fs::create_dir_all(&idc_dir);
     let _ = fs::write(idc_dir.join("wayclassic_touch.idc"), "touch.deviceType = touchScreen\ntouch.orientationAware = 1\n");
+    // Generic.kl on Samsung maps 102 to MOVE_HOME. Describe the buttons of
+    // this particular device and let Android handle wake and long presses.
+    let layout_dir = root.join("system/usr/keylayout");
+    fs::create_dir_all(&layout_dir)?;
+    fs::write(layout_dir.join("wayclassic_touch.kl"), concat!(
+        "key 102 HOME WAKE\n",
+        "key 114 VOLUME_DOWN\n",
+        "key 115 VOLUME_UP\n",
+        "key 116 POWER WAKE\n",
+        "key 139 MENU\n",
+        "key 158 BACK\n",
+    ))?;
     Ok(())
 }
 
@@ -48,6 +73,8 @@ fn setup_virtual_sysfs(root: &Path) -> io::Result<()> {
         ("sys/power/wake_lock", ""),
         ("sys/power/wake_unlock", ""),
         ("sys/power/state", "mem\n"),
+        ("sys/class/switch/h2w/state", "0\n"),
+        ("sys/class/sec/sec_key/wakeup_keys", "116,102\n"),
         ("sys/class/power_supply/ac/type", "Mains\n"),
         ("sys/class/power_supply/ac/online", "1\n"),
         ("sys/class/power_supply/usb/type", "USB\n"),
@@ -333,7 +360,9 @@ fn install_guest_shims(root: &Path, guest_build_dir: &Path, api: u32) -> io::Res
         ("arm64/libGLESv1_CM_wayclassic.so", "system/lib64/egl/libGLESv1_CM_wayclassic.so"),
         ("arm64/libGLESv2_wayclassic.so", "system/lib64/egl/libGLESv2_wayclassic.so"),
     ];
-    if api >= 14 {
+    if api <= 13 {
+        arm_pairs.push(("arm/libwc_power.so", "system/lib/libwc_power.so"));
+    } else {
         arm_pairs.push(("arm/audio.primary.wayclassic.so", "system/lib/hw/audio.primary.default.so"));
         arm64_pairs.push(("arm64/audio.primary.wayclassic.so", "system/lib64/hw/audio.primary.default.so"));
     }

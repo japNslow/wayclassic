@@ -9,7 +9,7 @@ Run classic Android ROMs — TouchWiz, HTC Sense, MIUI, Xperia, AOSP — directl
 - **Real Linux Kernel `binderfs`**: isolated `/dev/binder` per container via `mount -t binder` + `BINDER_CTL_ADD` (Android 5.0+); lightweight 32-bit binder bridge for Android 2.3–4.4.
 - **Instant Snapshots via `overlayfs`**: guest `/system` stays immutable read-only; `/data` and runtime edits live in an upper layer with instant snapshot & rollback.
 - **User-mode ARM Translation (`qemu-arm`)**: no full VM, no kernel emulation, no MMU overhead — classic Android 2.3–7.x runs fast on modern x86_64 Linux CPUs.
-- **Native SDL2 Display (`wayclassic-display`)**: mmap-backed `fb0` viewer (60 FPS) with Wayland/Mesa Iris iGPU preference + mouse/touch & keyboard input (`Esc`=Back, `Home`=Home, `F12`=Power).
+- **Native SDL2 Display (`wayclassic-display`)**: mmap-backed `fb0` viewer (60 FPS) with Wayland/Mesa Iris iGPU preference + mouse/touch & keyboard input (`Esc`=Back, `Home`=Home, `F10`/`F11`=Volume down/up, `F12`=Power).
 - **32-bit Android App & Service Runner**: Bionic `/dev/__properties__` (`v1`/`v2`), lightweight `binder32` (Binder v7) bridge for Android 2.3–4.4, plus `wayclassic shell` and `wayclassic app` for launching 32-bit APKs / Dalvik classes.
 - **Basic 64-bit (`arm64-v8a`) Support**: automatic per-ELF 32/64-bit detection (`qemu-aarch64` for 64-bit binaries + `qemu-arm` for 32-bit binaries), dual-arch NDK guest shims (`arm` + `arm64`), and real Linux kernel `binderfs` (`binder`, `hwbinder`, `vndbinder`).
 - **Firmware Importer (ported from [AEmulator](https://github.com/uxazu/aemulator))**: CWM/TWRP ZIPs (`system/` + `updater-script` symlinks/perms), Block-OTA `*.new.dat(.br)` + `*.transfer.list` (`system`/`vendor`/`product`/`system_ext`/`odm`), `boot.img` ramdisk (`ANDROID!`/MTK/`cpio`), Samsung Odin `.tar`/`.tar.md5`, and sparse/raw `.img`.
@@ -26,6 +26,57 @@ make all                                   # Build Rust CLI, SDL2 display, and A
 ./target/release/wayclassic app <id> /path/to/app.apk
 ./target/release/wayclassic snapshot <id> clean-boot
 ```
+
+## Record the phone screen with internal sound
+
+Press **F9** in the phone window to start or stop recording, or use the recording
+button in the `--panel` remote. The window title shows **● REC**. Closing the
+window normally finishes the MP4. Wait for the terminal's saved message before
+moving it. Requires Python 3.9+ and FFmpeg with AAC, MPEG-4 Part 2 and libx264.
+
+```bash
+wayclassic record tw442 start
+wayclassic record tw442 stop
+```
+
+Files appear on the host in
+`~/.local/share/wayclassic/images/<id>/shared/Movies/ScreenRecorder/`
+(or under `$WAYCLASSIC_HOME/images/<id>/shared/Movies/ScreenRecorder/`).
+Playback and recordings share a stereo-linked leveler. Quiet effects get up to
+18 dB of gain, loud peaks are limited, and mute stays silent. To use the original
+levels, launch with `WAYCLASSIC_LEVEL=0 wayclassic run tw442`.
+The recorder reads the native framebuffer and the phone's SDL playback stream.
+Window resizing, host notifications, the remote, desktop audio and microphone
+are excluded. A blanked display records black and silence is preserved.
+
+| Profile | Native size on tested image | Video target | Audio target |
+| --- | --- | --- | --- |
+| API ≤ 13 (htc23) | 480×800 | MPEG-4 Part 2, 15 fps, 1.1 Mbps | AAC mono, 64 kbps |
+| API ≥ 14 (tw442) | 720×1280 | H.264 Baseline, 24 fps, 3 Mbps | AAC stereo, 96 kbps |
+
+These are era-inspired settings. Encoding runs on the host. Run `make test-record`
+with ffprobe installed to check both profiles using a virtual SDL device.
+
+## Testing audio, calls and wake
+
+Build with the Android NDK installed so `make all` refreshes the guest libraries.
+Existing imports pick up the libraries and key layout on the next launch.
+
+```bash
+wayclassic run tw442 --panel    # or htc23
+wayclassic call tw442 5550101   # from a second terminal
+wayclassic hangup tw442
+```
+
+- Unlock the phone and press **F11** if it is in vibrate mode. **F10** lowers the volume.
+  The runtime preserves Android's ringer setting. The terminal prints the SDL driver
+  and a stream line when the guest sends PCM.
+- Press **F12** once to sleep and again to wake. Swipe to unlock and check that
+  touch input works. The panel sends the same power key.
+- The panel can also answer or end virtual calls. The modem simulates call
+  states locally. It does not connect to a carrier or capture host microphone audio.
+- `make test` runs the Rust suite and native tests for the HAL and Binder buffer lifetime.
+  With `-v`, the Android log stream starts at the current boot.
 
 ## Credits
 

@@ -7,12 +7,12 @@ pub const MCC_MNC: &str = "25001";
 pub const IMSI: &str = "250010000000001";
 pub const IMEI: &str = "358240051111110";
 
-pub fn write_sim_status(out: &mut Vec<u8>) {
+pub fn write_sim_status(out: &mut Vec<u8>, legacy: bool) {
     put_i32(out, 1); // CARDSTATE_PRESENT
     put_i32(out, 0); // PINSTATE_UNKNOWN
     put_i32(out, 0); // gsm_umts_subscription_app_index = 0
     put_i32(out, -1); // cdma_subscription_app_index = -1
-    put_i32(out, -1); // ims_subscription_app_index = -1
+    if !legacy { put_i32(out, -1); } // IMS index was added after Gingerbread
     put_i32(out, 1); // num_applications = 1
     put_i32(out, 2); // APPTYPE_USIM
     put_i32(out, 5); // APPSTATE_READY

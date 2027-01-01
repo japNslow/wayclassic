@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- Added MP4 recording of the native display and internal audio with F9, the
+  control panel or `wayclassic record`. Gingerbread uses a lower frame rate
+  and mono AAC. Closing the display finalizes an active recording.
+- Restored the Android `/etc` link for Stagefright codec discovery and enabled
+  Samsung's `powersnd` service. TouchWiz can decode Vorbis and send boot, UI
+  and ringtone PCM to the SDL audio server. FAST output uses 44.1 kHz.
+- Fixed the one-byte microphone mute ABI used by KitKat AudioFlinger.
+  The phone app can query and toggle mute during simulated calls.
+- Retained Binder transaction buffers until `BC_FREE_BUFFER`, including across
+  more than 64 intervening transactions. This keeps one-way notifications
+  flowing through sleep, wake and incoming calls.
+- Added a device key layout, F10/F11 volume controls, HWC blanking and the
+  Gingerbread framebuffer sleep/wake events used by HTC Sense.
+- Selected the GSM radio and SIM response layout for Gingerbread. Scoped the
+  PhoneFactory singleton socket to each image so two ROMs can run together.
+
 ## 0.2.1 — TouchWiz 4.4.2 Live Boot Animation & Interactive Desktop
 
 Target: Samsung Galaxy S3 Neo `GT-I9301I`, Android 4.4.2 TouchWiz (`KOT49H.I9301IXXUANF5`).
@@ -37,16 +55,15 @@ Target: Samsung Galaxy S3 Neo `GT-I9301I`, Android 4.4.2 TouchWiz (`KOT49H.I9301
   - `patch_kuser_tls_tree`: upgrades Android 2.x hardcoded `*(void**)0xffff0ff0` kuser TLS reads (both Thumb-1 literal-pool loads with PC-rel slide adjustment and conditional ARM `mvn<cc> #0xf000; ldr<cc> [rX, #-0xf]`) to native multi-thread-safe `mrc<cc> p15, 0, rY, c13, c0, 3`.
   - Inherited fd 9 `ANDROID_PROPERTY_WORKSPACE=9,131072` (via `env` to avoid QEMU `-E` comma splitting) for API `< 19`, `ensure_bin_exec` (`0755`) for CWM/TWRP ZIPs, virtual `/sys/class/power_supply/*` & `/sys/power/wake_lock`, `RomFamily::HtcSense` + Android 2.3 `ro.*_ADJ`/`ro.*_MEM` OOM properties, PixelFlinger `0 0 android` for API `<= 13`, and `RGB_565 → RGBA_8888` conversion in `gralloc` `wc_fb_post()`.
 
-- **Host SDL2/PipeWire Audio Bridge (`display/wayclassic_audio.c`, `guest/audio_wc.c`, `guest/wc_binder32.c`) [WIP]**:
+- **Host SDL2/PipeWire Audio Bridge (`display/wayclassic_audio.c`, `guest/audio_wc.c`, `guest/wc_binder32.c`)**:
   - Added `wayclassic-audio` host daemon (`SDL_OpenAudioDevice` / PipeWire `s16le 2ch 44100Hz` on `/dev/wc_run/audio.sock`) auto-started and stopped with every container.
   - Android 2.3 `/dev/eac` bridge in `guest/wc_binder32.c`: verified live on **HTC Desire (`htc23`)** opening active PipeWire playback stream (`44100Hz 2ch`).
-  - **WIP / TODO**: Android 4.4 `guest/audio_wc.c` (`audio.primary.wayclassic.so`) loads in `AudioFlinger` on TouchWiz 4.4.2, but audio playback & voice-call interaction on `tw442` still need debugging (plus power-button screen wake).
+  - Initial Android 4.4 audio HAL for TouchWiz 4.4.2.
 
 - **CLI Flags `--panel`, `-v`/`--verbose`, `--strace`/`-vv` (`src/main.rs`, `src/runtime/{mod.rs,logtail.rs,namespace.rs}`)**:
   - Companion PySide6 GUI remote panel (`display/wayclassic_panel.py`) is now opt-in via `wayclassic run <id> --panel`.
   - Added live color-coded terminal debugging stream via `-v` / `--verbose` (tails Android `/dev/log/{main,system,radio}` app launches/crashes/RIL/Audio + service logs + `WC_DEBUG=1`) and full QEMU syscall tracing via `--strace` or `-vv`.
 
 ### Next Up (`v0.2.2`)
-- Host audio output (PipeWire/SDL2) including `PowerOn.ogg` boot sound and UI/ringtone audio.
 - Native host-side HWC compositing for 60 FPS animations.
 - Additional ROM testing (Android 5–7 & Redmi 9A / MIUI 12.5 HIDL).

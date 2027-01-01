@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -126,6 +127,28 @@ int fstat(int fd, struct stat *st) {
     int r = real_fn ? real_fn(fd, st) : -1;
     if (r == 0) wc_fix_stat(NULL, st);
     return r;
+}
+
+/* PhoneFactory takes an abstract Unix socket as a per-Android singleton
+ * lock. Chroot and PID namespaces do not isolate abstract socket names. */
+int bind(int fd, const struct sockaddr *addr, socklen_t len) {
+    static const char phone_lock[] = "\0com.android.internal.telephony";
+    const size_t base = offsetof(struct sockaddr_un, sun_path);
+    const struct sockaddr_un *un = (const struct sockaddr_un *)addr;
+    struct sockaddr_un local = { .sun_family = AF_UNIX };
+    if (addr && len == base + sizeof(phone_lock) - 1 && addr->sa_family == AF_UNIX &&
+        !memcmp(un->sun_path, phone_lock, sizeof(phone_lock) - 1)) {
+        const char *instance = getenv("WC_INSTANCE");
+        if (instance) {
+            int n = snprintf(local.sun_path + 1, sizeof(local.sun_path) - 1,
+                             "%s.%s", phone_lock + 1, instance);
+            if (n > 0 && (size_t)n < sizeof(local.sun_path) - 1) {
+                addr = (struct sockaddr *)&local;
+                len = base + 1 + n;
+            }
+        }
+    }
+    return (int)syscall(SYS_bind, fd, addr, len);
 }
 
 __attribute__((constructor)) static void wc_init_socket(void) {

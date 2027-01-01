@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """WayClassic companion GUI control panel (hardware keys, virtual SIM calls & SMS)."""
+from pathlib import Path
 import socket
 import struct
 import sys
 import time
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel,
     QLineEdit, QPushButton, QVBoxLayout, QWidget,
@@ -95,6 +96,12 @@ class WayClassicPanel(QWidget):
             btn.clicked.connect(lambda _=False, kc=code, lb=label: self._key(kc, lb))
             grid.addWidget(btn, r, c)
         l1.addLayout(grid)
+        self.rec = QPushButton("⏺  Запись экрана со звуком · F9")
+        self.rec.clicked.connect(self._record)
+        l1.addWidget(self.rec)
+        self.rec_timer = QTimer(self)
+        self.rec_timer.timeout.connect(self._refresh_rec)
+        self.rec_timer.start(250)
         root.addWidget(c1)
 
         # Card 2: Voice calls
@@ -146,6 +153,22 @@ class WayClassicPanel(QWidget):
         self.status = QLabel("● Готово · WayClassic H+")
         self.status.setObjectName("status")
         root.addWidget(self.status)
+
+    def _record(self):
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+                sock.setblocking(False)
+                sock.sendto(b"toggle", str(Path(self.in_sock).with_name("fb0.rec")))
+        except OSError:
+            self.status.setText("Запись недоступна")
+
+    def _refresh_rec(self):
+        marker = Path(self.in_sock).with_name("fb0.active")
+        try:
+            elapsed = max(0, int(time.time() - marker.stat().st_mtime))
+            self.rec.setText(f"🔴  Остановить  {elapsed//60:02}:{elapsed%60:02} · F9")
+        except FileNotFoundError:
+            self.rec.setText("⏺  Запись экрана со звуком · F9")
 
     def _key(self, code: int, label: str):
         ok = send_key(self.in_sock, code)

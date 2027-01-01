@@ -18,6 +18,7 @@ struct Call { index: i32, state: i32, is_mt: i32, number: String }
 struct Modem {
     radio_on: bool,
     samsung_call_details: bool,
+    legacy: bool,
     sms_ref: i32,
     call: Option<Call>,
     conns: Vec<UnixStream>,
@@ -29,6 +30,12 @@ impl RilHandle {
         self.stop.store(true, Ordering::Relaxed);
         for j in self.joins { let _ = j.join(); }
     }
+}
+
+// Gingerbread encodes the SIM state in RADIO_STATE_CHANGED. HTC interprets
+// modern RADIO_ON (10) as NV_SIM_NOT_READY and switches from GSM to CDMA.
+fn radio_state(legacy: bool, on: bool) -> i32 {
+    if !on { 0 } else if legacy { 4 } else { 10 }
 }
 
 fn send_frame(s: &mut UnixStream, body: &[u8]) -> io::Result<()> {
@@ -82,12 +89,13 @@ fn schedule_sms_reply(m: Arc<Mutex<Modem>>, from: String, text: String) {
 }
 
 fn handle_req(m: &Arc<Mutex<Modem>>, req_id: i32, token: i32, data: &[u8], mut pos: usize) -> Vec<u8> {
+    let legacy = m.lock().unwrap().legacy;
     let mut out = Vec::new();
     put_i32(&mut out, 0); // RESPONSE_SOLICITED
     put_i32(&mut out, token);
     put_i32(&mut out, 0); // RIL_E_SUCCESS
     match req_id {
-        1 => ril_sim::write_sim_status(&mut out),
+        1 => ril_sim::write_sim_status(&mut out, legacy),
         9 => {
             let g = m.lock().unwrap();
             write_calls(&mut out, &g.call, g.samsung_call_details);
@@ -110,13 +118,15 @@ fn handle_req(m: &Arc<Mutex<Modem>>, req_id: i32, token: i32, data: &[u8], mut p
         21 => ril_sim::write_data_reg(&mut out),
         22 => ril_sim::write_operator(&mut out),
         23 => {
-            let on = read_i32(data, &mut pos).unwrap_or(1) != 0;
-            let _ = read_i32(data, &mut pos);
+            // Parcel contains an int array: count followed by the actual switch.
+            let count = read_i32(data, &mut pos).unwrap_or(0);
+            let on = count > 0 && read_i32(data, &mut pos).unwrap_or(0) != 0;
             m.lock().unwrap().radio_on = on;
             let mc = m.clone();
             thread::spawn(move || {
                 thread::sleep(Duration::from_millis(150));
-                let mut rs = Vec::new(); put_i32(&mut rs, if on { 10 } else { 0 });
+                if mc.lock().unwrap().radio_on != on { return; }
+                let rs = radio_state(legacy, on).to_le_bytes();
                 broadcast_unsol(&mc, 1000, &rs);
                 broadcast_unsol(&mc, 1019, &[]);
                 broadcast_unsol(&mc, 1002, &[]);
@@ -132,6 +142,10 @@ fn handle_req(m: &Arc<Mutex<Modem>>, req_id: i32, token: i32, data: &[u8], mut p
                 println!("  [rild] SMS -> {dest}: {txt}");
                 schedule_sms_reply(m.clone(), dest, format!("WayClassic SIM: получил \"{txt}\""));
             }
+        }
+        27 if legacy => {
+            put_i32(&mut out, 3);
+            for s in ["1", "rmnet0", "10.0.2.15"] { put_str(&mut out, Some(s)); }
         }
         27 => {
             put_i32(&mut out, 9); // version
@@ -155,7 +169,7 @@ fn handle_req(m: &Arc<Mutex<Modem>>, req_id: i32, token: i32, data: &[u8], mut p
         }
         45 => { put_i32(&mut out, 1); put_i32(&mut out, 0); }
         51 => put_str(&mut out, Some("I9301IXXUANF5-WC")),
-        57 => { put_i32(&mut out, 9); put_i32(&mut out, 0); }
+        57 => { if !legacy { put_i32(&mut out, 9); } put_i32(&mut out, 0); }
         75 => put_i32(&mut out, 0),
         74 | 81 | 104 => { put_i32(&mut out, 1); put_i32(&mut out, 0); }
         98 => { put_i32(&mut out, 4); put_str(&mut out, Some(ril_sim::IMEI)); put_str(&mut out, Some("01")); put_str(&mut out, Some("")); put_str(&mut out, Some("")); }
@@ -168,13 +182,20 @@ fn handle_req(m: &Arc<Mutex<Modem>>, req_id: i32, token: i32, data: &[u8], mut p
 }
 
 fn handle_client(mut s: UnixStream, m: Arc<Mutex<Modem>>, stop: Arc<AtomicBool>) {
-    if let Ok(dup) = s.try_clone() { m.lock().unwrap().conns.push(dup); }
-    let mut cver = Vec::new(); put_i32(&mut cver, 1); put_i32(&mut cver, 9);
-    broadcast_unsol(&m, 1034, &cver); // RIL_UNSOL_RIL_CONNECTED v9
-    let mut rs = Vec::new(); put_i32(&mut rs, 10); // RADIO_STATE_ON
-    broadcast_unsol(&m, 1000, &rs);
-    broadcast_unsol(&m, 1019, &[]); // SIM_STATUS_CHANGED
-    broadcast_unsol(&m, 1002, &[]); // VOICE_NETWORK_STATE_CHANGED
+    {
+        let mut g = m.lock().unwrap();
+        // Send the handshake only to the new client. On HTC, 1034 means
+        // CDMA_SUBSCRIPTION_SOURCE_CHANGED, not RIL_CONNECTED.
+        let mut notify = |words: &[i32]| {
+            let frame: Vec<u8> = words.iter().flat_map(|i| i.to_le_bytes()).collect();
+            send_frame(&mut s, &frame)
+        };
+        if !g.legacy && notify(&[1, 1034, 1, 9]).is_err() { return; }
+        if notify(&[1, 1000, radio_state(g.legacy, g.radio_on)]).is_err()
+            || notify(&[1, 1019]).is_err() || notify(&[1, 1002]).is_err() { return; }
+        let Ok(dup) = s.try_clone() else { return; };
+        g.conns.push(dup);
+    }
     let _ = s.set_read_timeout(Some(Duration::from_millis(250)));
     let mut hdr = [0u8; 4];
     while !stop.load(Ordering::Relaxed) {
@@ -187,6 +208,9 @@ fn handle_client(mut s: UnixStream, m: Arc<Mutex<Modem>>, stop: Arc<AtomicBool>)
                 let mut pos = 0;
                 if let (Some(req_id), Some(tok)) = (read_i32(&buf, &mut pos), read_i32(&buf, &mut pos)) {
                     let rep = handle_req(&m, req_id, tok, &buf, pos);
+                    // Unsolicited events use a clone of this socket. Serialize
+                    // header + payload with those writes to keep framing intact.
+                    let _guard = m.lock().unwrap();
                     if send_frame(&mut s, &rep).is_err() { break; }
                 }
             }
@@ -197,6 +221,10 @@ fn handle_client(mut s: UnixStream, m: Arc<Mutex<Modem>>, stop: Arc<AtomicBool>)
 }
 
 pub fn start_rild(root: &Path, modem_sock: &Path, samsung_call_details: bool) -> io::Result<RilHandle> {
+    start_rild_for_api(root, modem_sock, samsung_call_details, 19)
+}
+
+pub fn start_rild_for_api(root: &Path, modem_sock: &Path, samsung_call_details: bool, api: u32) -> io::Result<RilHandle> {
     let rild_sock = root.join("dev/socket/rild");
     for p in [&rild_sock, modem_sock] {
         if p.exists() { let _ = fs::remove_file(p); }
@@ -208,7 +236,7 @@ pub fn start_rild(root: &Path, modem_sock: &Path, samsung_call_details: bool) ->
     let ml = UnixListener::bind(modem_sock)?;
     ml.set_nonblocking(true)?;
     let stop = Arc::new(AtomicBool::new(false));
-    let modem = Arc::new(Mutex::new(Modem { radio_on: true, samsung_call_details, sms_ref: 0, call: None, conns: Vec::new() }));
+    let modem = Arc::new(Mutex::new(Modem { radio_on: api > 13, legacy: api <= 13, samsung_call_details, sms_ref: 0, call: None, conns: Vec::new() }));
 
     let (st1, m1) = (stop.clone(), modem.clone());
     let j1 = thread::spawn(move || {

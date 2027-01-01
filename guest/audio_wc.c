@@ -1,6 +1,8 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <stdint.h>
+#include <stdbool.h>
+#include <sys/time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,7 +16,7 @@
 #define AUDIO_DEVICE_API_VERSION_2_0 0x0200U
 #define AUDIO_FORMAT_PCM_16_BIT 0x1U
 #define AUDIO_CHANNEL_OUT_STEREO 0x3U
-#define AUDIO_CHANNEL_IN_MONO 0x10U
+#define AUDIO_OUTPUT_FLAG_FAST 0x4U
 
 typedef struct hw_module hw_module_t;
 typedef struct hw_device hw_device_t;
@@ -74,8 +76,8 @@ typedef struct audio_hw_device {
     int (*set_master_volume)(struct audio_hw_device *, float);
     int (*get_master_volume)(struct audio_hw_device *, float *);
     int (*set_mode)(struct audio_hw_device *, int);
-    int (*set_mic_mute)(struct audio_hw_device *, int);
-    int (*get_mic_mute)(const struct audio_hw_device *, int *);
+    int (*set_mic_mute)(struct audio_hw_device *, bool);
+    int (*get_mic_mute)(const struct audio_hw_device *, bool *);
     int (*set_parameters)(struct audio_hw_device *, const char *);
     char *(*get_parameters)(const struct audio_hw_device *, const char *);
     size_t (*get_input_buffer_size)(const struct audio_hw_device *, const audio_config_t *);
@@ -84,20 +86,26 @@ typedef struct audio_hw_device {
     int (*open_input_stream)(struct audio_hw_device *, int, uint32_t, audio_config_t *, wc_stream_in_t **);
     void (*close_input_stream)(struct audio_hw_device *, wc_stream_in_t *);
     int (*dump)(const struct audio_hw_device *, int);
-    int (*set_master_mute)(struct audio_hw_device *, int);
-    int (*get_master_mute)(struct audio_hw_device *, int *);
+    int (*set_master_mute)(struct audio_hw_device *, bool);
+    int (*get_master_mute)(struct audio_hw_device *, bool *);
+    bool mic_muted; /* private, after the v2.0 function table */
 } audio_hw_device_t;
 
 static int wc_connect_audio(uint32_t rate, uint32_t ch) {
-    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return -1;
     struct sockaddr_un sa;
     memset(&sa, 0, sizeof(sa));
     sa.sun_family = AF_UNIX;
     strncpy(sa.sun_path, "/dev/wc_run/audio.sock", sizeof(sa.sun_path) - 1);
     if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0) { close(fd); return -1; }
+    /* Bound queued latency and never leave AudioFlinger stuck on a stalled host. */
+    int size = 8192;
+    struct timeval limit = { .tv_usec = 250000 };
+    setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, sizeof(size));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit));
     uint32_t hdr[3] = { rate, ch, 16 };
-    if (write(fd, hdr, sizeof(hdr)) != (ssize_t)sizeof(hdr)) { close(fd); return -1; }
+    if (send(fd, hdr, sizeof(hdr), MSG_NOSIGNAL) != (ssize_t)sizeof(hdr)) { close(fd); return -1; }
     return fd;
 }
 
@@ -128,12 +136,13 @@ static ssize_t out_write(wc_stream_out_t *o, const void *buf, size_t bytes) {
         const uint8_t *p = (const uint8_t *)buf;
         size_t sent = 0;
         while (sent < bytes) {
-            ssize_t r = write(o->sock_fd, p + sent, bytes - sent);
+            ssize_t r = send(o->sock_fd, p + sent, bytes - sent, MSG_NOSIGNAL);
             if (r < 0 && errno == EINTR) continue;
             if (r <= 0) { close(o->sock_fd); o->sock_fd = -1; break; }
             sent += (size_t)r;
         }
-    } else if (fsz > 0 && o->rate > 0) {
+    }
+    if (o->sock_fd < 0 && fsz > 0 && o->rate > 0) {
         usleep((useconds_t)((uint64_t)(bytes / fsz) * 1000000ULL / o->rate));
     }
     if (fsz > 0) o->frames_written += bytes / fsz;
@@ -152,22 +161,38 @@ static int adev_ok(const audio_hw_device_t *d) { (void)d; return 0; }
 static int adev_f(audio_hw_device_t *d, float v) { (void)d; (void)v; return 0; }
 static int adev_gf(audio_hw_device_t *d, float *v) { (void)d; (void)v; return -ENOSYS; }
 static int adev_i(audio_hw_device_t *d, int v) { (void)d; (void)v; return 0; }
-static int adev_gi(const audio_hw_device_t *d, int *v) { (void)d; if (v) *v = 0; return 0; }
-static int adev_gm(audio_hw_device_t *d, int *v) { (void)d; (void)v; return -ENOSYS; }
+/* KitKat passes a one-byte bool, immediately adjacent to the lock guard on Samsung. */
+static int adev_set_mic_mute(audio_hw_device_t *d, bool mute) {
+    __atomic_store_n(&d->mic_muted, mute, __ATOMIC_RELAXED);
+    return 0;
+}
+static int adev_get_mic_mute(const audio_hw_device_t *d, bool *mute) {
+    if (!mute) return -EINVAL;
+    *mute = __atomic_load_n(&d->mic_muted, __ATOMIC_RELAXED);
+    return 0;
+}
+static int adev_set_master_mute(audio_hw_device_t *d, bool mute) { (void)d; (void)mute; return -ENOSYS; }
+static int adev_set_master_volume(audio_hw_device_t *d, float v) { (void)d; (void)v; return -ENOSYS; }
+static int adev_gm(audio_hw_device_t *d, bool *v) { (void)d; (void)v; return -ENOSYS; }
 static int adev_sp(audio_hw_device_t *d, const char *kv) { (void)d; (void)kv; return 0; }
 static char *adev_gp(const audio_hw_device_t *d, const char *k) { (void)d; (void)k; return strdup(""); }
 static size_t adev_in_sz(const audio_hw_device_t *d, const audio_config_t *c) { (void)d; (void)c; return 320; }
 static int adev_dump(const audio_hw_device_t *d, int fd) { (void)d; (void)fd; return 0; }
 
 static int adev_open_out(audio_hw_device_t *d, int h, uint32_t devs, int fl, audio_config_t *cfg, wc_stream_out_t **out) {
-    (void)d; (void)h; (void)devs; (void)fl;
+    (void)d; (void)h; (void)devs;
+    /* The bridge only carries signed PCM. Never play offloaded MP3/AAC as PCM. */
+    if (!out || (cfg && cfg->format && cfg->format != AUDIO_FORMAT_PCM_16_BIT)) return -EINVAL;
     wc_stream_out_t *o = calloc(1, sizeof(*o));
     if (!o) return -ENOMEM;
     o->sock_fd = -1;
     o->rate = (cfg && cfg->sample_rate) ? cfg->sample_rate : 44100;
+    /* TouchWiz lists 8000 first for FAST. Let the mixer feed UI sounds
+     * at the native speaker rate instead of downsampling to telephone audio. */
+    if (fl & AUDIO_OUTPUT_FLAG_FAST) o->rate = 44100;
     o->channels = (cfg && cfg->channel_mask == 1) ? 1 : 2;
     if (cfg) {
-        if (!cfg->sample_rate) cfg->sample_rate = o->rate;
+        cfg->sample_rate = o->rate;
         if (!cfg->channel_mask) cfg->channel_mask = AUDIO_CHANNEL_OUT_STEREO;
         if (!cfg->format) cfg->format = AUDIO_FORMAT_PCM_16_BIT;
     }
@@ -196,13 +221,13 @@ static int wc_audio_open(const hw_module_t *m, const char *id, hw_device_t **dev
     if (!a) return -ENOMEM;
     a->common.tag = HARDWARE_DEVICE_TAG; a->common.version = AUDIO_DEVICE_API_VERSION_2_0;
     a->common.module = (hw_module_t *)m; a->common.close = adev_close;
-    a->init_check = adev_ok; a->set_voice_volume = adev_f; a->set_master_volume = adev_f;
-    a->get_master_volume = adev_gf; a->set_mode = adev_i; a->set_mic_mute = adev_i;
-    a->get_mic_mute = adev_gi; a->set_parameters = adev_sp; a->get_parameters = adev_gp;
+    a->init_check = adev_ok; a->set_voice_volume = adev_f; a->set_master_volume = adev_set_master_volume;
+    a->get_master_volume = adev_gf; a->set_mode = adev_i; a->set_mic_mute = adev_set_mic_mute;
+    a->get_mic_mute = adev_get_mic_mute; a->set_parameters = adev_sp; a->get_parameters = adev_gp;
     a->get_input_buffer_size = adev_in_sz; a->open_output_stream = adev_open_out;
     a->close_output_stream = adev_close_out; a->open_input_stream = adev_open_in;
     a->close_input_stream = adev_close_in; a->dump = adev_dump;
-    a->set_master_mute = adev_i; a->get_master_mute = adev_gm;
+    a->set_master_mute = adev_set_master_mute; a->get_master_mute = adev_gm;
     *dev = &a->common;
     return 0;
 }

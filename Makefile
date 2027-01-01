@@ -33,6 +33,7 @@ guest:
 	@if [ -x "$(NDK_CLANG)" ]; then \
 		$(NDK_CLANG) $(ARM_FLAGS) -Wl,-soname,libwc_ashmem.so guest/wc_ashmem.c -o build/guest/arm/libwc_ashmem.so -ldl -lc && \
 		$(NDK_CLANG) $(ARM_FLAGS) -Wl,-soname,libwc_shim.so guest/wc_shim.c -o build/guest/arm/libwc_shim.so -ldl -lc && \
+		$(NDK_CLANG) $(ARM_FLAGS) -Wl,-soname,libwc_power.so guest/power_legacy.c -o build/guest/arm/libwc_power.so -lc && \
 		$(NDK_CLANG) $(ARM_FLAGS) -Ibinderd -Wl,-soname,libwc_binder32.so guest/wc_binder32.c -o build/guest/arm/libwc_binder32.so -ldl -lc && \
 		$(NDK_CLANG) $(ARM_FLAGS) -Wl,-soname,gralloc.default.so guest/gralloc_wc.c -o build/guest/arm/gralloc.wayclassic.so -ldl -lc && \
 		$(NDK_CLANG) $(ARM_FLAGS) -Wl,-soname,hwcomposer.default.so guest/hwcomposer_wc.c -o build/guest/arm/hwcomposer.wayclassic.so -lc && \
@@ -56,7 +57,16 @@ guest:
 
 test:
 	cargo test
+	@mkdir -p build
+	$(CC) -O2 -Wall -Wextra -pthread tests/guest_tests.c -o build/guest-tests
+	./build/guest-tests
+	$(CC) -O2 -Wall -Wextra tests/audio_level_test.c -o build/audio-level-test
+	./build/audio-level-test
 
 clean:
 	cargo clean
 	rm -rf build
+
+.PHONY: test-record
+test-record: cli audio display
+	python3 tests/record_test.py

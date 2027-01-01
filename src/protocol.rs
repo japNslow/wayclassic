@@ -18,7 +18,7 @@ pub struct FbHeader {
     pub stride: u32,
     pub format: u32, // 1 = RGBA8888
     pub frame_seq: u32,
-    pub flags: u32,
+    pub flags: u32, // bit 0 = primary display blanked by HWC
 }
 
 impl FbHeader {

@@ -40,6 +40,18 @@ static void send_input(int fd, uint32_t kind, int32_t x, int32_t y, uint32_t cod
     (void)write(fd, &pkt, sizeof(pkt));
 }
 
+static struct sockaddr_un recorder = { .sun_family = AF_UNIX };
+static char rec_state[sizeof(recorder.sun_path)];
+static const char *title;
+
+static void toggle_recording(void) {
+    int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+    if (fd < 0) return;
+    if (sendto(fd, "toggle", 6, MSG_DONTWAIT, (struct sockaddr *)&recorder, sizeof(recorder)) < 0)
+        perror("wayclassic-display: recorder unavailable");
+    close(fd);
+}
+
 static int run_loop(SDL_Window *win, SDL_Renderer *ren, SDL_Texture *tex,
                     const FbHeader *hdr, const uint8_t *pixels, int in_fd);
 
@@ -50,7 +62,9 @@ int main(int argc, char **argv) {
     }
     const char *fb_path = argv[1];
     const char *in_path = argc >= 3 ? argv[2] : "";
-    const char *title = argc >= 4 ? argv[3] : "wayclassic";
+    snprintf(recorder.sun_path, sizeof(recorder.sun_path), "%s.rec", fb_path);
+    snprintf(rec_state, sizeof(rec_state), "%s.active", fb_path);
+    title = argc >= 4 ? argv[3] : "wayclassic";
 
     int fd = open(fb_path, O_RDONLY);
     if (fd < 0) { perror("open fb0"); return 1; }
@@ -94,6 +108,8 @@ int main(int argc, char **argv) {
 static uint32_t map_key(SDL_Keycode sym) {
     if (sym == SDLK_ESCAPE) return 158;  /* KEY_BACK */
     if (sym == SDLK_HOME) return 102;    /* KEY_HOME */
+    if (sym == SDLK_F10) return 114;  /* KEY_VOLUMEDOWN */
+    if (sym == SDLK_F11) return 115;  /* KEY_VOLUMEUP */
     if (sym == SDLK_F12) return 116;     /* KEY_POWER */
     if (sym == SDLK_F2) return 139;      /* KEY_MENU */
     return 0;
@@ -106,9 +122,17 @@ static int run_loop(SDL_Window *win, SDL_Renderer *ren, SDL_Texture *tex,
         fprintf(stderr, "wayclassic-display: renderer=%s (%ux%u, input=%s)\n",
                 info.name, hdr->width, hdr->height, in_fd >= 0 ? "connected" : "off");
     }
-    int running = 1, pressed = 0;
+    int running = 1, pressed = 0, power_down = 0, was_blank = 0;
     uint32_t last_seq = UINT32_MAX;
+    int recording = 0;
+    char rec_title[512];
+    snprintf(rec_title, sizeof(rec_title), "● REC — %s", title);
     while (running) {
+        int active = access(rec_state, F_OK) == 0;
+        if (recording != active) {
+            recording = active;
+            SDL_SetWindowTitle(win, active ? rec_title : title);
+        }
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
             int ww = (int)hdr->width, wh = (int)hdr->height;
@@ -117,7 +141,16 @@ static int run_loop(SDL_Window *win, SDL_Renderer *ren, SDL_Texture *tex,
             else if (ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) {
                 if (ev.type == SDL_KEYDOWN && ev.key.keysym.sym == SDLK_q && (ev.key.keysym.mod & KMOD_CTRL)) running = 0;
                 uint32_t kc = map_key(ev.key.keysym.sym);
-                if (kc) send_input(in_fd, 2, 0, 0, kc, ev.type == SDL_KEYDOWN ? 1 : 0);
+                int down = ev.type == SDL_KEYDOWN;
+                if (down && !ev.key.repeat && ev.key.keysym.sym == SDLK_F9) toggle_recording();
+                if (kc == 116) {
+                    if (ev.key.repeat || power_down == down) continue;
+                    power_down = down;
+                }
+                if (kc) send_input(in_fd, 2, 0, 0, kc, down);
+            } else if (ev.type == SDL_WINDOWEVENT && ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST && power_down) {
+                send_input(in_fd, 2, 0, 0, 116, 0);
+                power_down = 0;
             } else if (ev.type == SDL_MOUSEBUTTONDOWN || ev.type == SDL_MOUSEBUTTONUP) {
                 pressed = (ev.type == SDL_MOUSEBUTTONDOWN);
                 int32_t gx = (int32_t)((int64_t)ev.button.x * hdr->width / (ww > 0 ? ww : 1));
@@ -129,12 +162,14 @@ static int run_loop(SDL_Window *win, SDL_Renderer *ren, SDL_Texture *tex,
                 send_input(in_fd, 1, gx, gy, 330, 1);
             }
         }
-        if (hdr->frame_seq != last_seq || last_seq == UINT32_MAX) {
+        int blank = __atomic_load_n(&hdr->flags, __ATOMIC_ACQUIRE) & 1u;
+        if (!blank && (was_blank || hdr->frame_seq != last_seq || last_seq == UINT32_MAX)) {
             SDL_UpdateTexture(tex, NULL, pixels, (int)hdr->stride);
             last_seq = hdr->frame_seq;
         }
         SDL_RenderClear(ren);
-        SDL_RenderCopy(ren, tex, NULL, NULL);
+        if (!blank) SDL_RenderCopy(ren, tex, NULL, NULL);
+        was_blank = blank;
         SDL_RenderPresent(ren);
         SDL_Delay(16);
     }

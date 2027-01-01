@@ -46,8 +46,14 @@ pub fn start_log_tail(root: &Path, run_dir: &Path, tail_svc_logs: bool) -> LogTa
     let st = stop.clone();
     let log_dir = root.join("dev/log");
     let run = run_dir.to_path_buf();
+    // Guest log files persist in the overlay. Do not replay old crashes
+    // (including shutdown-time Binder errors) as part of this boot.
+    let mut offsets: HashMap<PathBuf, u64> = HashMap::new();
+    for name in ["main", "system", "radio"] {
+        let path = log_dir.join(name);
+        if let Ok(meta) = path.metadata() { offsets.insert(path, meta.len()); }
+    }
     let join = thread::spawn(move || {
-        let mut offsets: HashMap<PathBuf, u64> = HashMap::new();
         while !st.load(Ordering::Relaxed) {
             for name in ["main", "system", "radio"] {
                 let p = log_dir.join(name);

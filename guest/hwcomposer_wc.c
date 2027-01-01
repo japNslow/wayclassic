@@ -201,7 +201,15 @@ static int hwc_set(hwc_composer_device_1_t *d, size_t n, hwc_display_contents_1_
     return 0;
 }
 static int hwc_event_ctrl(hwc_composer_device_1_t *d, int disp, int ev, int en) { (void)d; (void)disp; (void)ev; (void)en; return -EINVAL; }
-static int hwc_blank(hwc_composer_device_1_t *d, int disp, int b) { (void)d; (void)disp; (void)b; return 0; }
+static int hwc_blank(hwc_composer_device_1_t *d, int disp, int blank) {
+    (void)d;
+    if (disp != 0) return -EINVAL;
+    wc_fb_hdr_t *hdr = (wc_fb_hdr_t *)hwc_fb();
+    if (!hdr) return -EIO;
+    /* Blanking must not destroy the last composed frame. */
+    __atomic_store_n(&hdr->flags, blank ? 1u : 0u, __ATOMIC_RELEASE);
+    return 0;
+}
 static int hwc_query(hwc_composer_device_1_t *d, int what, int *v) { (void)d; if (v) *v = (what == 1) ? 16666666 : 0; return 0; }
 static void hwc_reg_procs(hwc_composer_device_1_t *d, const hwc_procs_t *p) { (void)d; (void)p; }
 static void hwc_dump(hwc_composer_device_1_t *d, char *b, int l) { (void)d; if (b && l > 0) b[0] = 0; }

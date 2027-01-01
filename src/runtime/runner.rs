@@ -6,6 +6,7 @@ use std::ffi::CString;
 use std::fs::File;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -46,6 +47,9 @@ fn collect_envs(
         ("EMULATED_STORAGE_TARGET".into(), "/storage/emulated".into()),
         ("LD_LIBRARY_PATH".into(), ld_path),
     ];
+    if let Some(dir) = root.parent().and_then(|p| p.metadata().ok()) {
+        envs.push(("WC_INSTANCE".into(), format!("{:x}.{:x}", dir.dev(), dir.ino())));
+    }
     if let Some(fb) = fb_path {
         let p = if chroot { "/dev/wc_run/fb0".into() } else { fb.display().to_string() };
         envs.push(("WAYCLASSIC_FB".into(), p));
@@ -66,6 +70,10 @@ fn collect_envs(
         preloads.push("/system/lib/libwc_binder32.so".to_string());
     } else if root.join(format!("{}/libwc_ashmem.so", lib_dir.trim_start_matches('/'))).is_file() {
         preloads.push(format!("{lib_dir}/libwc_ashmem.so"));
+    }
+    if meta.api <= 13 && arch != GuestArch::Arm64 && sock_name == Some("zygote")
+        && root.join("system/lib/libwc_power.so").is_file() {
+        preloads.push("/system/lib/libwc_power.so".into());
     }
     if !preloads.is_empty() { envs.push(("LD_PRELOAD".into(), preloads.join(":"))); }
     if meta.api < 19 {

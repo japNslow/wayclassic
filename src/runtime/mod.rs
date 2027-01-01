@@ -82,7 +82,7 @@ pub fn run_vm(id: &str, opts: RunOpts) -> io::Result<()> {
     let (prop_tx, prop_rx) = mpsc::channel();
     let prop_srv = prop_service::start_prop_service(&root, meta.api, props, prop_tx)?;
     let daemon_stubs = daemons::start_daemon_stubs(&root);
-    let ril_srv = rild::start_rild(&root, &paths.run.join("modem.sock"), family == profiles::RomFamily::TouchWiz).ok();
+    let ril_srv = rild::start_rild_for_api(&root, &paths.run.join("modem.sock"), family == profiles::RomFamily::TouchWiz, meta.api).ok();
     println!("  [+] started /dev/socket/{{property_service,netd,vold,rild}} + /dev/__properties__ (api={})", meta.api);
 
     let binder_dir = root.join("dev/binderfs");
@@ -136,6 +136,16 @@ pub fn run_vm(id: &str, opts: RunOpts) -> io::Result<()> {
     } else {
         eprintln!("wayclassic: display binary missing (run `make display`)"); None
     };
+    let recorder = find_asset("display/wayclassic_record.py");
+    let rec_child = if display_child.is_some() && recorder.is_file() {
+        let _ = std::fs::remove_file(paths.run.join("fb0.active"));
+        match Command::new("python3").arg(recorder).arg(&paths.run)
+            .arg(paths.shared.join("Movies/ScreenRecorder")).arg(meta.api.to_string())
+            .stdin(std::process::Stdio::piped()).spawn() {
+            Ok(child) => Some(child),
+            Err(e) => { eprintln!("wayclassic: recording unavailable: {e}"); None }
+        }
+    } else { None };
     let modem_sock = paths.run.join("modem.sock");
     let panel_script = find_asset("display/wayclassic_panel.py");
     let panel_child: Option<Child> = if opts.panel && display_child.is_some() && panel_script.is_file() {
@@ -166,6 +176,8 @@ pub fn run_vm(id: &str, opts: RunOpts) -> io::Result<()> {
         }
     }
     if let Some(ref mut disp) = display_child { let _ = disp.wait(); }
+    // wait() closes the control pipe. Let FFmpeg finish the MP4 before PID namespace teardown.
+    if let Some(mut rec) = rec_child { let _ = rec.wait(); }
     if let Some(lt) = log_tail { lt.stop(); }
     if let Some(mut pnl) = panel_child { let _ = pnl.kill(); let _ = pnl.wait(); }
     for (name, mut ch) in std::mem::take(&mut *children.lock().unwrap()) {
