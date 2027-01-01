@@ -30,6 +30,12 @@ Target: Samsung Galaxy S3 Neo `GT-I9301I`, Android 4.4.2 TouchWiz (`KOT49H.I9301
   - Two-way GSM 03.40 SMS (UCS-2 Cyrillic + GSM 7-bit + automatic echo replies) and CLI triggers (`wayclassic call`, `wayclassic hangup`, `wayclassic sms`).
   - Auto-launched dark PySide6 companion GUI remote panel (`display/wayclassic_panel.py`) alongside the phone display with hardware buttons (Back, Home, Menu, Volume−/+, Power), virtual SIM call controls (Call/Answer/Hangup), and Cyrillic SMS sender with quick presets over concurrent multi-client `input.sock` + `modem.sock`.
 
+- **Android 2.3.3 Gingerbread & HTC Sense 2.1 Support (`src/runtime/{fixer.rs,profiles.rs,runner.rs,namespace.rs,prop_area.rs}`, `guest/gralloc_wc.c`)**:
+  - Verified live on **HTC Desire (`InsertCoin GB Sense 2.1`, Android 2.3.3 / API 10, `armeabi-v7a`)**: full `Zygote` + `dexopt` (183 APKs) + `SurfaceFlinger` (`Android PixelFlinger 1.4`, `480x800`) + `HtcBootAnimation` + live HTC Sense 2.1 wallpaper, Gingerbread status bar, battery `100%`, and clock!
+  - `sanitize_legacy_linker`: converts Android 2.x dummy zero-sized `PT_LOAD` (`vaddr=0x0`) in `/system/bin/linker` to `PT_NULL` for modern `qemu-arm`.
+  - `patch_kuser_tls_tree`: upgrades Android 2.x hardcoded `*(void**)0xffff0ff0` kuser TLS reads (both Thumb-1 literal-pool loads with PC-rel slide adjustment and conditional ARM `mvn<cc> #0xf000; ldr<cc> [rX, #-0xf]`) to native multi-thread-safe `mrc<cc> p15, 0, rY, c13, c0, 3`.
+  - Inherited fd 9 `ANDROID_PROPERTY_WORKSPACE=9,131072` (via `env` to avoid QEMU `-E` comma splitting) for API `< 19`, `ensure_bin_exec` (`0755`) for CWM/TWRP ZIPs, virtual `/sys/class/power_supply/*` & `/sys/power/wake_lock`, `RomFamily::HtcSense` + Android 2.3 `ro.*_ADJ`/`ro.*_MEM` OOM properties, PixelFlinger `0 0 android` for API `<= 13`, and `RGB_565 → RGBA_8888` conversion in `gralloc` `wc_fb_post()`.
+
 ### Next Up (`v0.2.2`)
 - Host audio output (PipeWire/SDL2) including `PowerOn.ogg` boot sound and UI/ringtone audio.
 - Native host-side HWC compositing for 60 FPS animations.

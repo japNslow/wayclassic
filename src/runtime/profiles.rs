@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RomFamily {
     TouchWiz,
+    HtcSense,
     Miui,
     Generic,
 }
@@ -15,6 +16,9 @@ pub fn detect_family(meta: &ImageMeta, props: &BTreeMap<String, String>) -> RomF
     let name_l = meta.name.to_lowercase();
     if brand.eq_ignore_ascii_case("samsung") || name_l.contains("touchwiz") || name_l.contains("samsung") {
         return RomFamily::TouchWiz;
+    }
+    if brand.to_lowercase().starts_with("htc") || name_l.contains("htc") || name_l.contains("sense") {
+        return RomFamily::HtcSense;
     }
     if props.contains_key("ro.miui.ui.version.name") || brand.eq_ignore_ascii_case("xiaomi") || brand.eq_ignore_ascii_case("redmi") {
         return RomFamily::Miui;
@@ -31,6 +35,18 @@ pub fn apply_profile_props(family: RomFamily, api: u32, props: &mut BTreeMap<Str
         ("service.bootanim.exit", "0"), ("debug.sf.nobootanimation", "0"),
     ] {
         props.insert(k.into(), v.into());
+    }
+    if api <= 15 {
+        for (k, v) in [
+            ("ro.FOREGROUND_APP_ADJ", "0"), ("ro.VISIBLE_APP_ADJ", "1"), ("ro.HOME_APP_ADJ", "2"),
+            ("ro.PERCEPTIBLE_APP_ADJ", "3"), ("ro.HEAVY_WEIGHT_APP_ADJ", "4"), ("ro.SECONDARY_SERVER_ADJ", "5"),
+            ("ro.BACKUP_APP_ADJ", "6"), ("ro.HIDDEN_APP_MIN_ADJ", "7"), ("ro.EMPTY_APP_ADJ", "15"),
+            ("ro.FOREGROUND_APP_MEM", "2048"), ("ro.VISIBLE_APP_MEM", "3072"), ("ro.PERCEPTIBLE_APP_MEM", "4096"),
+            ("ro.HEAVY_WEIGHT_APP_MEM", "4096"), ("ro.SECONDARY_SERVER_MEM", "6144"), ("ro.BACKUP_APP_MEM", "6144"),
+            ("ro.HOME_APP_MEM", "6144"), ("ro.HIDDEN_APP_MEM", "7168"), ("ro.EMPTY_APP_MEM", "8192"),
+        ] {
+            props.entry(k.into()).or_insert_with(|| v.into());
+        }
     }
     if api <= 19 {
         props.insert("persist.sys.dalvik.vm.lib".into(), "libdvm.so".into());
@@ -52,6 +68,7 @@ pub fn profile_park_apks(family: RomFamily) -> &'static [&'static str] {
             "com.qualcomm.location.apk", "com.qualcomm.location.odex",
             "AccuweatherPhone2013.apk", "AccuweatherPhone2013.odex",
         ],
+        RomFamily::HtcSense => &["SetupWizard.apk", "HTCSetupWizard.apk"],
         RomFamily::Miui => &["Provision.apk", "SetupWizard.apk"],
         RomFamily::Generic => &["SetupWizard.apk"],
     }

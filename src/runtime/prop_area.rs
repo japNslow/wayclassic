@@ -22,7 +22,7 @@ fn is_priority_prop(k: &str) -> bool {
         "ro.tvout.", "ro.SecEDS.", "ro.opengles.", "ro.zygote", "ro.config.", "ro.setupwizard.",
         "config.", "dalvik.", "persist.sys.", "service.", "sys.", "dev.", "debug.", "init.", "ctl.", "qemu.",
     ];
-    PFX.iter().any(|p| k.starts_with(p))
+    PFX.iter().any(|p| k.starts_with(p)) || k.ends_with("_ADJ") || k.ends_with("_MEM")
 }
 
 fn put_u32(buf: &mut [u8], off: usize, v: u32) {

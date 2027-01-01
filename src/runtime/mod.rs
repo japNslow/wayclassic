@@ -60,7 +60,7 @@ pub fn run_vm(id: &str, dry_run: bool) -> io::Result<()> {
     let root = overlay::mount_overlay(&paths)?;
     let mut props = prop::load_build_prop(&root);
     let family = profiles::detect_family(&meta, &props);
-    fixer::prepare_tree(&root, &find_asset("build/guest"))?;
+    fixer::prepare_tree(&root, &find_asset("build/guest"), meta.api)?;
     let _ = fixer::park_profile_apks(&root, profiles::profile_park_apks(family));
     if namespace::in_pidns() {
         let qbin = if meta.abi == "arm64-v8a" { "qemu-aarch64" } else { "qemu-arm" };

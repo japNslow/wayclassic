@@ -160,9 +160,27 @@ static int wc_fb_post(framebuffer_device_t *d, const void *buf) {
     uint8_t *m = wc_get_fb();
     if (!m) return -EIO;
     wc_fb_hdr_t *hdr = (wc_fb_hdr_t *)m;
-    size_t copy = (size_t)hdr->stride * (size_t)hdr->height;
-    if (copy > wh->size) copy = wh->size;
-    memcpy(m + sizeof(wc_fb_hdr_t), (void *)wh->base, copy);
+    uint8_t *dst = m + sizeof(wc_fb_hdr_t);
+    if (wh->format == 4) { /* HAL_PIXEL_FORMAT_RGB_565 -> RGBA_8888 */
+        uint32_t w = wh->width < hdr->width ? wh->width : hdr->width;
+        uint32_t h = wh->height < hdr->height ? wh->height : hdr->height;
+        const uint16_t *src = (const uint16_t *)wh->base;
+        for (uint32_t y = 0; y < h; y++) {
+            uint32_t *row = (uint32_t *)(dst + y * hdr->stride);
+            const uint16_t *srow = src + y * wh->stride;
+            for (uint32_t x = 0; x < w; x++) {
+                uint16_t p = srow[x];
+                uint32_t r = ((p >> 11) & 0x1F) * 255 / 31;
+                uint32_t g = ((p >> 5) & 0x3F) * 255 / 63;
+                uint32_t b = (p & 0x1F) * 255 / 31;
+                row[x] = 0xFF000000U | (b << 16) | (g << 8) | r;
+            }
+        }
+    } else {
+        size_t copy = (size_t)hdr->stride * (size_t)hdr->height;
+        if (copy > wh->size) copy = wh->size;
+        memcpy(dst, (void *)wh->base, copy);
+    }
     hdr->frame_seq++;
     return 0;
 }

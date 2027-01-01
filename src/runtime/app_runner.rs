@@ -23,7 +23,7 @@ pub fn run_shell(id: &str, cmd_args: &[String]) -> io::Result<i32> {
     let paths = ImagePaths::for_id(id);
     let meta = load_meta(&paths.meta_file)?;
     let root = active_root(&paths);
-    fixer::prepare_tree(&root, &PathBuf::from("build/guest"))?;
+    fixer::prepare_tree(&root, &PathBuf::from("build/guest"), meta.api)?;
     let _ = ensure_props(&root, meta.api);
     let argv = if cmd_args.is_empty() { vec!["/system/bin/sh".into()] } else { cmd_args.to_vec() };
     runner::run_guest_cmd(&root, &meta, &argv, None)
@@ -40,7 +40,7 @@ pub fn run_app(id: &str, apk: &Path, entry: Option<&str>) -> io::Result<i32> {
     let paths = ImagePaths::for_id(id);
     let meta = load_meta(&paths.meta_file)?;
     let root = active_root(&paths);
-    fixer::prepare_tree(&root, &PathBuf::from("build/guest"))?;
+    fixer::prepare_tree(&root, &PathBuf::from("build/guest"), meta.api)?;
     let _ = ensure_props(&root, meta.api);
 
     let tmp_dir = root.join("data/local/tmp");

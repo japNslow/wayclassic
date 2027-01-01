@@ -71,7 +71,9 @@ pub fn build_chroot_command(
     if in_pidns() {
         let mut cmd = Command::new("chroot");
         cmd.env_clear().arg(root).arg(format!("/usr/bin/{qemu_bin}")).arg("-0").arg(prog);
-        for (k, v) in envs { cmd.arg("-E").arg(format!("{k}={v}")); }
+        for (k, v) in envs {
+            if v.contains(',') { cmd.env(k, v); } else { cmd.arg("-E").arg(format!("{k}={v}")); }
+        }
         cmd.arg(prog).args(args);
         return cmd;
     }
@@ -89,10 +91,18 @@ pub fn build_chroot_command(
     if let Some(run) = run_dir {
         script.push_str(&format!("mount --bind '{}' '{}/dev/wc_run'; ", run.display(), root.display()));
     }
-    script.push_str(&format!("exec env -i chroot '{}' /usr/bin/{} -0 '{}'", root.display(), qemu_bin, prog));
+    script.push_str("exec env -i");
+    for (k, v) in envs {
+        if v.contains(',') {
+            script.push_str(&format!(" '{}={}'", k, v.replace('\'', "'\\''")));
+        }
+    }
+    script.push_str(&format!(" chroot '{}' /usr/bin/{} -0 '{}'", root.display(), qemu_bin, prog));
     if std::env::var("WC_STRACE").is_ok() { script.push_str(" -strace"); }
     for (k, v) in envs {
-        script.push_str(&format!(" -E '{}={}'", k, v.replace('\'', "'\\''")));
+        if !v.contains(',') {
+            script.push_str(&format!(" -E '{}={}'", k, v.replace('\'', "'\\''")));
+        }
     }
     script.push_str(&format!(" '{prog}'"));
     for a in args {

@@ -2,11 +2,20 @@ use super::elf::{detect_file, GuestArch};
 use super::namespace;
 use crate::importer::init_rc::ServiceSpec;
 use crate::store::ImageMeta;
+use std::ffi::CString;
 use std::fs::File;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
+
+extern "C" {
+    fn open(path: *const std::ffi::c_char, oflag: i32, ...) -> i32;
+    fn dup2(oldfd: i32, newfd: i32) -> i32;
+    fn close(fd: i32) -> i32;
+}
 
 fn use_chroot() -> bool {
     static CACHE: OnceLock<bool> = OnceLock::new();
@@ -59,9 +68,26 @@ fn collect_envs(
         preloads.push(format!("{lib_dir}/libwc_ashmem.so"));
     }
     if !preloads.is_empty() { envs.push(("LD_PRELOAD".into(), preloads.join(":"))); }
+    if meta.api < 19 {
+        envs.push(("ANDROID_PROPERTY_WORKSPACE".into(), format!("9,{}", super::prop_area::PROP_AREA_SIZE)));
+    }
     if let Some(sn) = sock_name { envs.push(("WC_SOCKET_NAME".into(), sn.into())); }
     if let Ok(v) = std::env::var("WC_DEBUG") { envs.push(("WC_DEBUG".into(), v)); }
     envs
+}
+
+fn attach_prop_workspace(cmd: &mut Command, root: &Path, api: u32) {
+    if api >= 19 { return; }
+    let Ok(cpath) = CString::new(root.join("dev/__properties__").as_os_str().as_bytes()) else { return; };
+    unsafe {
+        cmd.pre_exec(move || {
+            let fd = open(cpath.as_ptr(), 0); // O_RDONLY without O_CLOEXEC
+            if fd >= 0 {
+                if fd != 9 { let _ = dup2(fd, 9); let _ = close(fd); }
+            }
+            Ok(())
+        });
+    }
 }
 
 fn build_qemu_cmd(
@@ -72,14 +98,19 @@ fn build_qemu_cmd(
     let arch = detect_file(&host_bin);
     let chroot = use_chroot();
     let envs = collect_envs(root, meta, arch, chroot, fb_path, binder32_sock, extra_lib, sock_name);
-    if chroot {
-        return namespace::build_chroot_command(root, run_dir, arch.qemu_bin(), &envs, prog, args);
-    }
-    let mut cmd = Command::new(arch.qemu_bin());
-    cmd.env_clear();
-    cmd.arg("-L").arg(root).arg("-0").arg(prog);
-    for (k, v) in envs { cmd.arg("-E").arg(format!("{k}={v}")); }
-    cmd.arg(&host_bin).args(args);
+    let mut cmd = if chroot {
+        namespace::build_chroot_command(root, run_dir, arch.qemu_bin(), &envs, prog, args)
+    } else {
+        let mut c = Command::new(arch.qemu_bin());
+        c.env_clear();
+        c.arg("-L").arg(root).arg("-0").arg(prog);
+        for (k, v) in envs {
+            if v.contains(',') { c.env(k, v); } else { c.arg("-E").arg(format!("{k}={v}")); }
+        }
+        c.arg(&host_bin).args(args);
+        c
+    };
+    attach_prop_workspace(&mut cmd, root, meta.api);
     cmd
 }
 

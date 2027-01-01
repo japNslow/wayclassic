@@ -15,7 +15,7 @@ const PARK_HAL_PREFIXES: &[&str] = &[
     "audio.primary.", "keystore.", "power.",
 ];
 
-pub fn prepare_tree(root: &Path, guest_build_dir: &Path) -> io::Result<()> {
+pub fn prepare_tree(root: &Path, guest_build_dir: &Path, api: u32) -> io::Result<()> {
     for d in BASE_DIRS {
         fs::create_dir_all(root.join(d))?;
     }
@@ -23,12 +23,16 @@ pub fn prepare_tree(root: &Path, guest_build_dir: &Path) -> io::Result<()> {
         let f = root.join("dev/log").join(log_name);
         if !f.exists() { let _ = fs::write(&f, b""); }
     }
+    setup_virtual_sysfs(root)?;
     let vendor_link = root.join("vendor");
     if !vendor_link.exists() && root.join("system/vendor").is_dir() {
         let _ = std::os::unix::fs::symlink("system/vendor", &vendor_link);
     }
     park_vendor_hals(root)?;
-    configure_software_egl(root, guest_build_dir)?;
+    ensure_bin_exec(root)?;
+    sanitize_legacy_linker(root)?;
+    if api <= 13 { patch_kuser_tls_tree(root)?; }
+    configure_software_egl(root, guest_build_dir, api)?;
     install_guest_shims(root, guest_build_dir)?;
     let idc_dir = root.join("system/usr/idc");
     let _ = fs::create_dir_all(&idc_dir);
@@ -36,7 +40,185 @@ pub fn prepare_tree(root: &Path, guest_build_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn configure_software_egl(root: &Path, guest_build_dir: &Path) -> io::Result<()> {
+/// Populate minimal virtual sysfs nodes (`/sys/power/wake_lock`, `/sys/class/power_supply/*`)
+/// required by Android 2.3–4.x `BatteryService`, `PowerManagerService`, and `mediaserver`.
+fn setup_virtual_sysfs(root: &Path) -> io::Result<()> {
+    let entries: &[(&str, &str)] = &[
+        ("sys/power/wake_lock", ""),
+        ("sys/power/wake_unlock", ""),
+        ("sys/power/state", "mem\n"),
+        ("sys/class/power_supply/ac/type", "Mains\n"),
+        ("sys/class/power_supply/ac/online", "1\n"),
+        ("sys/class/power_supply/usb/type", "USB\n"),
+        ("sys/class/power_supply/usb/online", "0\n"),
+        ("sys/class/power_supply/battery/type", "Battery\n"),
+        ("sys/class/power_supply/battery/status", "Charging\n"),
+        ("sys/class/power_supply/battery/health", "Good\n"),
+        ("sys/class/power_supply/battery/present", "1\n"),
+        ("sys/class/power_supply/battery/capacity", "100\n"),
+        ("sys/class/power_supply/battery/voltage_now", "4200000\n"),
+        ("sys/class/power_supply/battery/batt_vol", "4200\n"),
+        ("sys/class/power_supply/battery/temp", "250\n"),
+        ("sys/class/power_supply/battery/batt_temp", "250\n"),
+        ("sys/class/power_supply/battery/technology", "Li-ion\n"),
+    ];
+    for (rel, val) in entries {
+        let p = root.join(rel);
+        if let Some(d) = p.parent() { fs::create_dir_all(d)?; }
+        if !p.exists() { let _ = fs::write(&p, val); }
+    }
+    Ok(())
+}
+
+/// Ensure binaries in `/system/bin`, `/system/xbin`, and `/sbin` are executable (`0755`).
+/// CWM/TWRP ZIP archives store entries without Unix +x and rely on `set_perm_recursive`.
+fn ensure_bin_exec(root: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    for rel in ["system/bin", "system/xbin", "sbin"] {
+        let dir = root.join(rel);
+        let Ok(rd) = fs::read_dir(&dir) else { continue; };
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if let Ok(md) = fs::symlink_metadata(&p) {
+                if md.file_type().is_file() && (md.permissions().mode() & 0o111) == 0 {
+                    let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o755));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Android 2.x `/system/bin/linker` contains a dummy zero-sized `PT_LOAD` at vaddr 0x0 that makes
+/// modern `qemu-arm` reject it with EINVAL/ENOEXEC. Turning zero-sized PT_LOAD into PT_NULL fixes it cleanly.
+fn sanitize_legacy_linker(root: &Path) -> io::Result<()> {
+    let p = root.join("system/bin/linker");
+    let Ok(mut b) = fs::read(&p) else { return Ok(()); };
+    if b.len() < 52 || &b[0..4] != b"\x7fELF" || b[4] != 1 { return Ok(()); }
+    let phoff = u32::from_le_bytes(b[28..32].try_into().unwrap()) as usize;
+    let phent = u16::from_le_bytes(b[42..44].try_into().unwrap()) as usize;
+    let phnum = u16::from_le_bytes(b[44..46].try_into().unwrap()) as usize;
+    let mut changed = false;
+    for i in 0..phnum {
+        let o = phoff + i * phent;
+        if o + 32 > b.len() { break; }
+        let p_type = u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+        let p_filesz = u32::from_le_bytes(b[o + 16..o + 20].try_into().unwrap());
+        let p_memsz = u32::from_le_bytes(b[o + 20..o + 24].try_into().unwrap());
+        if p_type == 1 && p_filesz == 0 && p_memsz == 0 {
+            b[o..o + 4].copy_from_slice(&0u32.to_le_bytes()); // PT_NULL
+            changed = true;
+        }
+    }
+    if changed {
+        let tmp = p.with_extension("tmp");
+        fs::write(&tmp, &b)?;
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755));
+        fs::rename(&tmp, &p)?;
+    }
+    Ok(())
+}
+
+/// Upgrade Android 2.x hardcoded kuser TLS reads (`*(void**)0xffff0ff0`, both Thumb literal-pool
+/// and ARM `mvn<cc> rX, #0xf000; ldr<cc> rY, [rX, #-0xf]`) to native `mrc<cc> p15, 0, rY, c13, c0, 3`
+/// so multi-threaded Gingerbread binaries use QEMU's real per-thread `TPIDRURO` register.
+fn patch_kuser_tls_bytes(b: &mut [u8]) -> usize {
+    if b.len() < 64 || &b[0..4] != b"\x7fELF" || b[4] != 1 { return 0; }
+    let mut n = 0usize;
+    let mut pos = 0usize;
+    while pos + 4 <= b.len() {
+        if &b[pos..pos + 4] == b"\xf0\x0f\xff\xff" {
+            let start = pos.saturating_sub(1028) & !1;
+            let mut a = start;
+            while a + 2 <= pos {
+                let hw = u16::from_le_bytes([b[a], b[a + 1]]);
+                if (hw & 0xF800) == 0x4800 {
+                    let rx = (hw >> 8) & 7;
+                    let tgt = ((a + 4) & !3) + (((hw & 0xFF) as usize) << 2);
+                    if tgt == pos {
+                        for off in (2..24).step_by(2) {
+                            if a + off + 2 > b.len() { break; }
+                            let hw2 = u16::from_le_bytes([b[a + off], b[a + off + 1]]);
+                            if (hw2 & 0xFFC0) == 0x6800 && ((hw2 >> 3) & 7) == rx {
+                                let ry = hw2 & 7;
+                                // Adjust any PC-relative Thumb loads inside [a+2..a+off) before sliding by -2 bytes.
+                                let mut p = a + 2;
+                                while p < a + off {
+                                    let ins = u16::from_le_bytes([b[p], b[p + 1]]);
+                                    let is32 = matches!(ins >> 11, 0x1D | 0x1E | 0x1F);
+                                    let delta = ((p + 4) & !3) - ((p + 2) & !3);
+                                    if is32 && p + 4 <= a + off {
+                                        if ins == 0xF8DF && delta > 0 {
+                                            let lo = u16::from_le_bytes([b[p + 2], b[p + 3]]);
+                                            let nlo = (lo & 0xF000) | ((lo & 0x0FFF) + delta as u16);
+                                            b[p + 2..p + 4].copy_from_slice(&nlo.to_le_bytes());
+                                        }
+                                        p += 4;
+                                    } else {
+                                        if (ins & 0xF800) == 0x4800 && delta > 0 {
+                                            let nins = (ins & 0xFF00) | ((ins & 0x00FF) + (delta as u16 / 4));
+                                            b[p..p + 2].copy_from_slice(&nins.to_le_bytes());
+                                        }
+                                        p += 2;
+                                    }
+                                }
+                                b.copy_within(a + 2..a + off, a);
+                                let dst = a + off - 2;
+                                b[dst..dst + 2].copy_from_slice(&0xEE1Du16.to_le_bytes());
+                                b[dst + 2..dst + 4].copy_from_slice(&((ry << 12) | 0x0F70).to_le_bytes());
+                                n += 1; break;
+                            }
+                        }
+                    }
+                }
+                a += 2;
+            }
+            pos += 4;
+        } else { pos += 1; }
+    }
+    let mut a = 0usize;
+    while a + 8 <= b.len() {
+        let w = u32::from_le_bytes(b[a..a + 4].try_into().unwrap());
+        let cc = w & 0xF000_0000;
+        if cc != 0xF000_0000 && (w & 0x0FFF_0FFF) == 0x03E0_0A0F {
+            let rx = (w >> 12) & 0xF;
+            for off in (4..28).step_by(4) {
+                if a + off + 4 > b.len() { break; }
+                let w2 = u32::from_le_bytes(b[a + off..a + off + 4].try_into().unwrap());
+                if (w2 & 0xF000_0000) == cc && (w2 & 0x0FF0_0FFF) == 0x0510_000F && ((w2 >> 16) & 0xF) == rx {
+                    let ry = (w2 >> 12) & 0xF;
+                    b[a..a + 4].copy_from_slice(&(cc | 0x01A0_0000).to_le_bytes());
+                    b[a + off..a + off + 4].copy_from_slice(&(cc | 0x0E1D_0F70 | (ry << 12)).to_le_bytes());
+                    n += 1; break;
+                }
+            }
+        }
+        a += 4;
+    }
+    n
+}
+
+fn patch_kuser_tls_tree(root: &Path) -> io::Result<()> {
+    for rel in ["system/lib", "system/lib/egl", "system/bin"] {
+        let dir = root.join(rel);
+        let Ok(rd) = fs::read_dir(&dir) else { continue; };
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if fs::symlink_metadata(&p).map(|m| !m.file_type().is_file()).unwrap_or(true) { continue; }
+            let Ok(mut b) = fs::read(&p) else { continue; };
+            if patch_kuser_tls_bytes(&mut b) > 0 {
+                let tmp = p.with_extension("wctmp");
+                fs::write(&tmp, &b)?;
+                if let Ok(md) = fs::metadata(&p) { let _ = fs::set_permissions(&tmp, md.permissions()); }
+                fs::rename(&tmp, &p)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn configure_software_egl(root: &Path, guest_build_dir: &Path, api: u32) -> io::Result<()> {
     let parked = root.join("system/.wc-parked");
     fs::create_dir_all(&parked)?;
     for rel in ["system/lib/egl", "system/vendor/lib/egl", "vendor/lib/egl"] {
@@ -64,7 +246,7 @@ fn configure_software_egl(root: &Path, guest_build_dir: &Path) -> io::Result<()>
         let bak = egl_dir.join("egl.cfg.rom");
         if cfg.is_file() && !bak.exists() { let _ = fs::copy(&cfg, &bak); }
         let has_sw = egl_dir.join("libGLES_android.so").is_file();
-        let has_wc = guest_build_dir.join("arm/libEGL_wayclassic.so").is_file();
+        let has_wc = api >= 14 && guest_build_dir.join("arm/libEGL_wayclassic.so").is_file();
         let body = match (has_sw, has_wc) {
             (true, true) => "0 0 android\n0 1 wayclassic\n",
             (false, true) => "0 0 wayclassic\n",
