@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Added native Android power-off menu and clean container shutdown across all
+  3 tested ROMs (Sony Xperia 4.1.2, Samsung TouchWiz 4.4.2, HTC Sense 2.3.3):
+  long-press `⏻ Выкл` button (1.2s `KEY_POWER`) on the GUI remote panel,
+  `sys.powerctl` / `sys.shutdown.requested` / `ctl.start shutdown` / `reboot()`
+  handling with farewell animation playback (`shutdown.qmg`, HTC `shutdown`)
+  followed by clean SDL2 window + container exit.
+- Added virtual 3-axis accelerometer HAL (`sensors.default.so`) synchronized
+  with SDL2 display rotation (`0° / 270° / 90°`) and `/logo.rle` splash decode.
+
 - Added live SDL2 display rotation (`0° / 90° / 270°`) with exact touch
   coordinate mapping via `F8` hotkey, `<fb0>.rot` socket, and compact
   `0° / 90° / 270°` buttons on the GUI remote panel.

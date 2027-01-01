@@ -18,6 +18,8 @@ pub enum PropEvent {
     CtlStart(String),
     CtlStop(String),
     BootCompleted,
+    ShutdownRequested(String),
+    PowerOff(String),
 }
 
 pub struct PropServiceHandle {
@@ -79,6 +81,10 @@ pub fn start_prop_service(
                                     }
                                     if (name == "sys.boot_completed" || name == "dev.bootcomplete") && val == "1" {
                                         let _ = tx.send(PropEvent::BootCompleted);
+                                    } else if name == "sys.shutdown.requested" && !val.is_empty() {
+                                        let _ = tx.send(PropEvent::ShutdownRequested(val));
+                                    } else if name == "sys.powerctl" && (val.starts_with("shutdown") || val.starts_with("reboot")) {
+                                        let _ = tx.send(PropEvent::PowerOff(val));
                                     }
                                 }
                             }

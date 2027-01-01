@@ -132,6 +132,7 @@ pub fn run_vm(id: &str, opts: RunOpts) -> io::Result<()> {
     } else { None };
 
     let fb_path = paths.run.join("fb0");
+    let _ = std::fs::remove_file(paths.run.join("poweroff"));
     let input_sock = paths.run.join("input.sock");
     let evdev_sock = paths.run.join("event0.sock");
     let _fb = init_fb_file_with_splash(&fb_path, meta.width, meta.height, Some(&root))?;

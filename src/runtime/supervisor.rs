@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
 const CORE_ALLOWLIST: &[&str] = &[
-    "servicemanager", "surfaceflinger", "zygote", "media", "drm", "installd", "keystore", "bootanim", "samsungani",
+    "servicemanager", "surfaceflinger", "zygote", "media", "drm", "installd", "keystore", "bootanim", "samsungani", "shutdownanim",
 ];
 
 pub fn apply_touchwiz_props(props: &mut BTreeMap<String, String>) {
@@ -20,7 +20,7 @@ pub fn apply_touchwiz_props(props: &mut BTreeMap<String, String>) {
 pub fn ordered_core_services(svcs: &[ServiceSpec]) -> Vec<ServiceSpec> {
     let mut out = Vec::new();
     for want in CORE_ALLOWLIST {
-        if *want == "bootanim" || *want == "samsungani" { continue; }
+        if *want == "bootanim" || *want == "samsungani" || *want == "shutdownanim" { continue; }
         if let Some(s) = svcs.iter().find(|s| s.name == *want && !s.disabled) {
             out.push(s.clone());
             if *want == "servicemanager" {
@@ -33,7 +33,11 @@ pub fn ordered_core_services(svcs: &[ServiceSpec]) -> Vec<ServiceSpec> {
 
 pub fn resolve_ctl_service(name: &str, svcs: &[ServiceSpec], root: &Path) -> Option<ServiceSpec> {
     if let Some(s) = svcs.iter().find(|s| s.name == name) { return Some(s.clone()); }
-    for (alias, bin) in [("bootanim", "/system/bin/bootanimation"), ("samsungani", "/system/bin/samsungani")] {
+    for (alias, bin) in [
+        ("bootanim", "/system/bin/bootanimation"),
+        ("samsungani", "/system/bin/samsungani"),
+        ("shutdownanim", "/system/bin/bootanimation"),
+    ] {
         if name == alias && root.join(bin.trim_start_matches('/')).is_file() {
             return Some(ServiceSpec { name: name.into(), argv: vec![bin.into()], disabled: false, oneshot: false });
         }
@@ -46,16 +50,47 @@ pub fn spawn_prop_event_loop(
     meta: ImageMeta, fb_path: PathBuf, b32_sock: Option<PathBuf>, children: Arc<Mutex<Vec<(String, Child)>>>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
+        let mut shutting_down = false;
+        let finish_poweroff = |rd: &Path, reason: &str| {
+            println!("  [*] Android shutdown ({reason}) — powering off container...");
+            let _ = std::fs::write(rd.join("poweroff"), format!("{reason}\n"));
+            if let Ok(sock) = std::os::unix::net::UnixDatagram::unbound() {
+                let _ = sock.send_to(b"quit", rd.join("fb0.rot"));
+            }
+        };
         while let Ok(ev) = rx.recv() {
             match ev {
                 PropEvent::CtlStart(name) => {
                     if name == "sdumpstate" { continue; }
+                    if shutting_down && (name == "bootanim" || name == "powersnd") { continue; }
                     let already_running = children.lock().unwrap().iter_mut()
                         .any(|(n, ch)| n == &name && matches!(ch.try_wait(), Ok(None)));
                     if already_running { continue; }
                     if let Some(spec) = resolve_ctl_service(&name, &svcs, &root) {
                         match runner::spawn_guest_service(&root, &run_dir, &meta, &fb_path, b32_sock.as_deref(), &spec) {
-                            Ok(ch) => { println!("  [+] ctl.start {name} (pid {})", ch.id()); children.lock().unwrap().push((name, ch)); }
+                            Ok(mut ch) => {
+                                println!("  [+] ctl.start {name} (pid {})", ch.id());
+                                if name == "shutdown" {
+                                    shutting_down = true;
+                                    let rd = run_dir.clone();
+                                    thread::spawn(move || {
+                                        for _ in 0..40 {
+                                            if matches!(ch.try_wait(), Ok(Some(_))) { break; }
+                                            thread::sleep(std::time::Duration::from_millis(100));
+                                        }
+                                        let _ = ch.kill(); let _ = ch.wait();
+                                        if !rd.join("poweroff").exists() {
+                                            println!("  [*] HTC shutdown completed — powering off container...");
+                                            let _ = std::fs::write(rd.join("poweroff"), "ctl.start:shutdown\n");
+                                            if let Ok(sock) = std::os::unix::net::UnixDatagram::unbound() {
+                                                let _ = sock.send_to(b"quit", rd.join("fb0.rot"));
+                                            }
+                                        }
+                                    });
+                                } else {
+                                    children.lock().unwrap().push((name, ch));
+                                }
+                            }
                             Err(e) => eprintln!("  [!] ctl.start {name} failed: {e}"),
                         }
                     }
@@ -72,6 +107,27 @@ pub fn spawn_prop_event_loop(
                     list.retain_mut(|(n, ch)| {
                         if n == "bootanim" { let _ = ch.kill(); let _ = ch.wait(); println!("  [-] stopped bootanim (boot complete)"); false } else { true }
                     });
+                }
+                PropEvent::ShutdownRequested(val) => {
+                    if !shutting_down {
+                        shutting_down = true;
+                        println!("  [*] sys.shutdown.requested={val} — playing farewell animation...");
+                        let rd = run_dir.clone();
+                        thread::spawn(move || {
+                            thread::sleep(std::time::Duration::from_secs(6));
+                            if !rd.join("poweroff").exists() {
+                                println!("  [*] Farewell animation finished — powering off container...");
+                                let _ = std::fs::write(rd.join("poweroff"), format!("shutdown-timeout:{val}\n"));
+                                if let Ok(sock) = std::os::unix::net::UnixDatagram::unbound() {
+                                    let _ = sock.send_to(b"quit", rd.join("fb0.rot"));
+                                }
+                            }
+                        });
+                    }
+                }
+                PropEvent::PowerOff(reason) => {
+                    finish_poweroff(&run_dir, &reason);
+                    break;
                 }
             }
         }

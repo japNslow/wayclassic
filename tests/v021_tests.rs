@@ -34,10 +34,13 @@ fn test_prop_service_ctl_start_and_boot_completed() {
     send_prop(&sock, "ctl.start", "bootanim");
     send_prop(&sock, "persist.sys.locale", "ru_RU");
     send_prop(&sock, "sys.boot_completed", "1");
+    send_prop(&sock, "sys.powerctl", "shutdown");
     let ev1 = rx.recv_timeout(Duration::from_secs(2)).unwrap();
     let ev2 = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    let ev3 = rx.recv_timeout(Duration::from_secs(2)).unwrap();
     assert!(matches!(ev1, prop_service::PropEvent::CtlStart(ref s) if s == "bootanim"));
     assert!(matches!(ev2, prop_service::PropEvent::BootCompleted));
+    assert!(matches!(ev3, prop_service::PropEvent::PowerOff(ref s) if s == "shutdown"));
     assert_eq!(fs::read_to_string(root.join("data/property/persist.sys.locale")).unwrap(), "ru_RU");
     srv.stop();
     let _ = fs::remove_dir_all(&root);

@@ -57,6 +57,9 @@ pub fn apply_profile_props(family: RomFamily, api: u32, props: &mut BTreeMap<Str
     if api <= 19 {
         props.insert("persist.sys.dalvik.vm.lib".into(), "libdvm.so".into());
     }
+    if family == RomFamily::HtcSense {
+        props.insert("persist.sys.shutdown.mode".into(), "normal".into());
+    }
     if family == RomFamily::TouchWiz {
         for (k, v) in [("ro.tvout.enable", "false"), ("ro.SecEDS.enable", "false"), ("ro.sf.lcd_density", "320")] {
             props.insert(k.into(), v.into());

@@ -71,8 +71,22 @@ int execl(const char *path, const char *arg, ...) {
     return execve(path, argv, environ);
 }
 
-/* Prevent guest Android services from rebooting the host or failing on privileged syscalls inside userns. */
-int reboot(int cmd) { (void)cmd; return 0; }
+/* Prevent guest Android services from rebooting the host; signal wayclassic to exit cleanly on poweroff. */
+int reboot(int cmd) {
+    FILE *f = fopen("/dev/wc_run/poweroff", "w");
+    if (f) { fprintf(f, "0x%x\n", cmd); fclose(f); }
+    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd >= 0) {
+        struct sockaddr_un sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sun_family = AF_UNIX;
+        strncpy(sa.sun_path, "/dev/wc_run/fb0.rot", sizeof(sa.sun_path) - 1);
+        (void)sendto(fd, "quit", 4, MSG_DONTWAIT, (struct sockaddr *)&sa, sizeof(sa));
+        close(fd);
+    }
+    usleep(300000);
+    return 0;
+}
 int mount(const char *s, const char *t, const char *fs, unsigned long f, const void *d) { (void)s; (void)t; (void)fs; (void)f; (void)d; return 0; }
 int umount2(const char *t, int f) { (void)t; (void)f; return 0; }
 int unshare(int flags) { (void)flags; return 0; }

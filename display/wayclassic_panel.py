@@ -4,6 +4,7 @@ from pathlib import Path
 import socket
 import struct
 import sys
+import threading
 import time
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
@@ -33,13 +34,13 @@ QPushButton#chip { background: #1e293b; padding: 4px 8px; font-size: 11px; font-
 """
 
 
-def send_key(in_sock: str, code: int) -> bool:
+def send_key(in_sock: str, code: int, hold: float = 0.04) -> bool:
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-            s.settimeout(1.0)
+            s.settimeout(2.5)
             s.connect(in_sock)
             s.sendall(struct.pack("<IiiIi", 2, 0, 0, code, 1))
-            time.sleep(0.04)
+            time.sleep(hold)
             s.sendall(struct.pack("<IiiIi", 2, 0, 0, code, 0))
         return True
     except OSError:
@@ -102,11 +103,17 @@ class WayClassicPanel(QWidget):
         l1.addWidget(self.rec)
         rot_row = QHBoxLayout()
         rot_row.setSpacing(5)
-        for lbl, deg in (("📱 0°", "0"), ("🔄 90°", "90"), ("🔄 270°", "270")):
+        for lbl, deg in (("📱 0°", "0"), ("🔄 270°", "270"), ("🔄 90°", "90")):
             rb = QPushButton(lbl)
             rb.setObjectName("chip")
             rb.clicked.connect(lambda _=False, d=deg, lb=lbl: self._rotate(d, lb))
             rot_row.addWidget(rb)
+        b_pwr = QPushButton("⏻ Выкл")
+        b_pwr.setObjectName("red")
+        b_pwr.setStyleSheet("padding: 4px 8px; font-size: 11px;")
+        b_pwr.setToolTip("Зажать кнопку питания (1.2с) — открыть меню выключения Android")
+        b_pwr.clicked.connect(self._power_menu)
+        rot_row.addWidget(b_pwr)
         l1.addLayout(rot_row)
         self.rec_timer = QTimer(self)
         self.rec_timer.timeout.connect(self._refresh_rec)
@@ -195,6 +202,10 @@ class WayClassicPanel(QWidget):
     def _key(self, code: int, label: str):
         ok = send_key(self.in_sock, code)
         self.status.setText(f"✓ Кнопка: {label}" if ok else "✗ Нет связи с input.sock")
+
+    def _power_menu(self):
+        self.status.setText("⏻ Удерживаю питание (1.2с)...")
+        threading.Thread(target=send_key, args=(self.in_sock, 116, 1.2), daemon=True).start()
 
     def _modem(self, cmd: str, ok_msg: str):
         ok = send_modem(self.modem_sock, cmd)

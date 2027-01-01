@@ -44,6 +44,7 @@ static struct sockaddr_un recorder = { .sun_family = AF_UNIX };
 static char rec_state[sizeof(recorder.sun_path)];
 static char rot_sock_path[sizeof(recorder.sun_path)];
 static char rot_state_path[sizeof(recorder.sun_path)];
+static char poweroff_path[sizeof(recorder.sun_path)];
 static const char *title;
 
 static int open_rot_sock(const char *path) {
@@ -115,8 +116,13 @@ int main(int argc, char **argv) {
     snprintf(rec_state, sizeof(rec_state), "%s.active", fb_path);
     snprintf(rot_sock_path, sizeof(rot_sock_path), "%s.rot", fb_path);
     const char *slash = strrchr(fb_path, '/');
-    if (slash) snprintf(rot_state_path, sizeof(rot_state_path), "%.*s/rotation", (int)(slash - fb_path), fb_path);
-    else snprintf(rot_state_path, sizeof(rot_state_path), "rotation");
+    if (slash) {
+        snprintf(rot_state_path, sizeof(rot_state_path), "%.*s/rotation", (int)(slash - fb_path), fb_path);
+        snprintf(poweroff_path, sizeof(poweroff_path), "%.*s/poweroff", (int)(slash - fb_path), fb_path);
+    } else {
+        snprintf(rot_state_path, sizeof(rot_state_path), "rotation");
+        snprintf(poweroff_path, sizeof(poweroff_path), "poweroff");
+    }
     write_rot_state(0);
     title = argc >= 4 ? argv[3] : "wayclassic";
 
@@ -188,10 +194,12 @@ static int run_loop(SDL_Window *win, SDL_Renderer *ren, SDL_Texture *tex,
             ssize_t rn = recv(rot_fd, rbuf, sizeof(rbuf) - 1, MSG_DONTWAIT);
             if (rn > 0) {
                 rbuf[rn] = '\0';
-                if (!strncmp(rbuf, "next", 4)) apply_rotation(win, &rot, rot == 0 ? 90 : (rot == 90 ? 270 : 0));
+                if (!strncmp(rbuf, "quit", 4)) { running = 0; break; }
+                else if (!strncmp(rbuf, "next", 4)) apply_rotation(win, &rot, rot == 0 ? 270 : (rot == 270 ? 90 : 0));
                 else apply_rotation(win, &rot, atoi(rbuf));
             }
         }
+        if (access(poweroff_path, F_OK) == 0) { running = 0; break; }
         int active = access(rec_state, F_OK) == 0;
         if (recording != active) {
             recording = active;
@@ -207,7 +215,7 @@ static int run_loop(SDL_Window *win, SDL_Renderer *ren, SDL_Texture *tex,
                 uint32_t kc = map_key(ev.key.keysym.sym);
                 int down = ev.type == SDL_KEYDOWN;
                 if (down && !ev.key.repeat && ev.key.keysym.sym == SDLK_F8)
-                    apply_rotation(win, &rot, rot == 0 ? 90 : (rot == 90 ? 270 : 0));
+                    apply_rotation(win, &rot, rot == 0 ? 270 : (rot == 270 ? 90 : 0));
                 if (down && !ev.key.repeat && ev.key.keysym.sym == SDLK_F9) toggle_recording();
                 if (kc == 116) {
                     if (ev.key.repeat || power_down == down) continue;
