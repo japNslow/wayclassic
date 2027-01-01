@@ -74,7 +74,7 @@ fn collect_envs(
     } else if root.join(format!("{}/libwc_ashmem.so", lib_dir.trim_start_matches('/'))).is_file() {
         preloads.push(format!("{lib_dir}/libwc_ashmem.so"));
     }
-    if meta.api <= 13 && arch != GuestArch::Arm64 && sock_name == Some("zygote")
+    if meta.api <= 16 && arch != GuestArch::Arm64 && sock_name == Some("zygote")
         && root.join("system/lib/libwc_power.so").is_file() {
         preloads.push("/system/lib/libwc_power.so".into());
     }

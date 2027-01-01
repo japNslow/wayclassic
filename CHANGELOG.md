@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Added virtual mobile data (`TYPE_MOBILE CONNECTED`, `rmnet0`, auto-injected
+  `WayClassic Internet` APN for `250/01`) and unprivileged host DNS proxy
+  (`net.sock` + `guest/wc_dns.h`) with live `NXDOMAIN` domain blocking, recent
+  query stream, and mobile data toggle on both the GUI remote panel and
+  `wayclassic net` CLI (zero host network or `/etc/resolv.conf` modifications).
+  Known limitation: built-in `Browser.apk` loads and renders web pages cleanly,
+  while `Chrome.apk` on Android 4.1.2 (API 16) currently renders a white screen
+  because its GPU compositor requires full GLES 2.0 command buffer support.
+- Extended `libwc_power.so` with `autosuspend_enable`/`autosuspend_disable` and
+  pre-created `wait_for_fb_{sleep,wake}` FIFOs for API ≤ 16 so Sony Xperia 4.1.2
+  sleeps and wakes cleanly on the power button.
 - Added Jelly Bean (API 16–18) Audio HAL v1.0 support in `guest/audio_wc.c`
   with runtime `dlsym` detection of Qualcomm/Sony CAF `set_fm_volume` (`0x54`)
   vtable layout, plus Qualcomm/Sony RIL `SUB1`/`SUB2` preamble handling,

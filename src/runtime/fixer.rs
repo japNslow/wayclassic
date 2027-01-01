@@ -1,6 +1,10 @@
+use std::ffi::CString;
 use std::fs;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+
+extern "C" { fn mkfifo(path: *const std::ffi::c_char, mode: u32) -> i32; }
 
 const BASE_DIRS: &[&str] = &[
     "data/app", "data/anr", "data/dalvik-cache", "data/data", "data/local/tmp",
@@ -24,6 +28,16 @@ pub fn prepare_tree(root: &Path, guest_build_dir: &Path, api: u32) -> io::Result
         if !f.exists() { let _ = fs::write(&f, b""); }
     }
     setup_virtual_sysfs(root)?;
+    if api <= 16 {
+        for name in ["sys/power/wait_for_fb_sleep", "sys/power/wait_for_fb_wake"] {
+            let p = root.join(name);
+            if !p.exists() {
+                if let Ok(c) = CString::new(p.as_os_str().as_bytes()) {
+                    unsafe { mkfifo(c.as_ptr(), 0o600); }
+                }
+            }
+        }
+    }
     // We skip init.rc. Stagefright opens /etc/media_codecs.xml even on ROMs
     // that store the decoder registry under /system/etc.
     let etc = root.join("etc");
@@ -46,6 +60,7 @@ pub fn prepare_tree(root: &Path, guest_build_dir: &Path, api: u32) -> io::Result
     sanitize_legacy_linker(root)?;
     if api <= 13 { patch_kuser_tls_tree(root)?; }
     configure_software_egl(root, guest_build_dir, api)?;
+    ensure_wayclassic_apn(root)?;
     if !root.join("dev/eac").exists() { let _ = fs::write(root.join("dev/eac"), b""); }
     install_guest_shims(root, guest_build_dir, api)?;
     let idc_dir = root.join("system/usr/idc");
@@ -63,6 +78,28 @@ pub fn prepare_tree(root: &Path, guest_build_dir: &Path, api: u32) -> io::Result
         "key 139 MENU\n",
         "key 158 BACK\n",
     ))?;
+    Ok(())
+}
+
+/// Ensure `/system/etc/apns-conf.xml` contains a default APN for the virtual SIM (`250`/`01`)
+/// so `GsmDataConnectionTracker` brings up `TYPE_MOBILE` even on ROMs with an empty APN table.
+pub fn ensure_wayclassic_apn(root: &Path) -> io::Result<()> {
+    let apn_path = root.join("system/etc/apns-conf.xml");
+    let entry = "  <apn carrier=\"WayClassic Internet\" mcc=\"250\" mnc=\"01\" apn=\"internet\" type=\"default,supl,mms\" protocol=\"IP\" roaming_protocol=\"IP\" />\n";
+    let existing = fs::read_to_string(&apn_path).unwrap_or_default();
+    if existing.contains("mcc=\"250\"") && existing.contains("mnc=\"01\"") { return Ok(()); }
+    if let Some(p) = apn_path.parent() { fs::create_dir_all(p)?; }
+    let updated = if let Some(idx) = existing.rfind("</apns>") {
+        format!("{}{entry}{}", &existing[..idx], &existing[idx..])
+    } else {
+        format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<apns version=\"7\">\n{entry}</apns>\n")
+    };
+    fs::write(&apn_path, updated)?;
+    // Drop a stale empty telephony.db created before the APN was added so TelephonyProvider reloads it.
+    let db_dir = root.join("data/data/com.android.providers.telephony/databases");
+    for f in ["telephony.db", "telephony.db-journal", "telephony.db-wal", "telephony.db-shm"] {
+        let _ = fs::remove_file(db_dir.join(f));
+    }
     Ok(())
 }
 
@@ -366,9 +403,10 @@ fn install_guest_shims(root: &Path, guest_build_dir: &Path, api: u32) -> io::Res
     } else {
         let _ = fs::remove_file(root.join("system/lib/hw/hwcomposer.default.so"));
     }
-    if api <= 13 {
+    if api <= 16 {
         arm_pairs.push(("arm/libwc_power.so", "system/lib/libwc_power.so"));
-    } else if api >= 16 {
+    }
+    if api >= 16 {
         arm_pairs.push(("arm/audio.primary.wayclassic.so", "system/lib/hw/audio.primary.default.so"));
         arm64_pairs.push(("arm64/audio.primary.wayclassic.so", "system/lib64/hw/audio.primary.default.so"));
     }

@@ -38,6 +38,7 @@ pub fn apply_profile_props(family: RomFamily, api: u32, props: &mut BTreeMap<Str
         ("ro.config.low_ram", "true"), ("config.disable_atlas", "true"),
         ("persist.sys.ui.hw", "false"), ("ro.setupwizard.mode", "DISABLED"),
         ("service.bootanim.exit", "0"), ("debug.sf.nobootanimation", "0"),
+        ("net.dns1", "8.8.8.8"), ("net.dns2", "1.1.1.1"), ("net.rmnet0.dns1", "8.8.8.8"),
     ] {
         props.insert(k.into(), v.into());
     }

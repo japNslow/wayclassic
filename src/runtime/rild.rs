@@ -18,11 +18,27 @@ struct Call { index: i32, state: i32, is_mt: i32, number: String }
 struct Modem {
     api: u32,
     radio_on: bool,
+    data_enabled: Arc<AtomicBool>,
+    data_active: bool,
     samsung_call_details: bool,
     legacy: bool,
     sms_ref: i32,
     call: Option<Call>,
     conns: Vec<UnixStream>,
+}
+
+fn write_data_call_list(out: &mut Vec<u8>, legacy: bool, active: bool) {
+    if !legacy { put_i32(out, 9); } // DataCallState version
+    if !active { put_i32(out, 0); return; }
+    put_i32(out, 1);
+    if legacy {
+        put_i32(out, 1); put_i32(out, 2);
+        for s in ["IP", "rmnet0", "10.0.2.15"] { put_str(out, Some(s)); }
+        return;
+    }
+    put_i32(out, 0); put_i32(out, -1); put_i32(out, 1); put_i32(out, 2);
+    put_str(out, Some("IP")); put_str(out, Some("rmnet0"));
+    put_str(out, Some("10.0.2.15/24")); put_str(out, Some("8.8.8.8")); put_str(out, Some("10.0.2.2"));
 }
 
 pub struct RilHandle { stop: Arc<AtomicBool>, joins: Vec<JoinHandle<()>> }
@@ -145,15 +161,25 @@ fn handle_req(m: &Arc<Mutex<Modem>>, req_id: i32, token: i32, data: &[u8], mut p
             }
         }
         27 if legacy => {
-            put_i32(&mut out, 3);
-            for s in ["1", "rmnet0", "10.0.2.15"] { put_str(&mut out, Some(s)); }
+            let on = m.lock().unwrap().data_enabled.load(Ordering::Relaxed);
+            m.lock().unwrap().data_active = on;
+            if on {
+                put_i32(&mut out, 3);
+                for s in ["1", "rmnet0", "10.0.2.15"] { put_str(&mut out, Some(s)); }
+            } else {
+                out[8..12].copy_from_slice(&2i32.to_le_bytes()); // RIL_E_GENERIC_FAILURE
+            }
         }
         27 => {
-            put_i32(&mut out, 9); // version
-            put_i32(&mut out, 1); // num = 1 active data call
-            put_i32(&mut out, 0); put_i32(&mut out, -1); put_i32(&mut out, 1); put_i32(&mut out, 2);
-            put_str(&mut out, Some("IP")); put_str(&mut out, Some("rmnet0"));
-            put_str(&mut out, Some("10.0.2.15/24")); put_str(&mut out, Some("8.8.8.8")); put_str(&mut out, Some("10.0.2.2"));
+            let on = m.lock().unwrap().data_enabled.load(Ordering::Relaxed);
+            m.lock().unwrap().data_active = on;
+            if on {
+                write_data_call_list(&mut out, false, true);
+            } else {
+                put_i32(&mut out, 9); put_i32(&mut out, 1);
+                put_i32(&mut out, 65535); put_i32(&mut out, -1); put_i32(&mut out, 1); put_i32(&mut out, 0);
+                for _ in 0..5 { put_str(&mut out, Some("")); }
+            }
         }
         28 => {
             let cmd = read_i32(data, &mut pos).unwrap_or(0);
@@ -168,10 +194,14 @@ fn handle_req(m: &Arc<Mutex<Modem>>, req_id: i32, token: i32, data: &[u8], mut p
             let mc = m.clone();
             thread::spawn(move || { thread::sleep(Duration::from_millis(80)); broadcast_unsol(&mc, 1001, &[]); });
         }
+        41 => { m.lock().unwrap().data_active = false; } // DEACTIVATE_DATA_CALL
         42 => { put_i32(&mut out, 1); put_i32(&mut out, 0); } // QUERY_FACILITY_LOCK: disabled
         45 => { put_i32(&mut out, 1); put_i32(&mut out, 0); }
         51 => put_str(&mut out, Some("I9301IXXUANF5-WC")),
-        57 => { if !legacy { put_i32(&mut out, 9); } put_i32(&mut out, 0); }
+        57 => {
+            let active = { let g = m.lock().unwrap(); g.data_active && g.data_enabled.load(Ordering::Relaxed) };
+            write_data_call_list(&mut out, legacy, active);
+        }
         75 => put_i32(&mut out, 0),
         74 | 81 | 104 => { put_i32(&mut out, 1); put_i32(&mut out, 0); }
         98 => { put_i32(&mut out, 4); put_str(&mut out, Some(ril_sim::IMEI)); put_str(&mut out, Some("01")); put_str(&mut out, Some("")); put_str(&mut out, Some("")); }
@@ -232,6 +262,12 @@ pub fn start_rild(root: &Path, modem_sock: &Path, samsung_call_details: bool) ->
 }
 
 pub fn start_rild_for_api(root: &Path, modem_sock: &Path, samsung_call_details: bool, api: u32) -> io::Result<RilHandle> {
+    start_rild_with_data(root, modem_sock, samsung_call_details, api, Arc::new(AtomicBool::new(true)))
+}
+
+pub fn start_rild_with_data(
+    root: &Path, modem_sock: &Path, samsung_call_details: bool, api: u32, data_enabled: Arc<AtomicBool>,
+) -> io::Result<RilHandle> {
     let rild_sock = root.join("dev/socket/rild");
     for p in [&rild_sock, modem_sock] {
         if p.exists() { let _ = fs::remove_file(p); }
@@ -243,7 +279,10 @@ pub fn start_rild_for_api(root: &Path, modem_sock: &Path, samsung_call_details: 
     let ml = UnixListener::bind(modem_sock)?;
     ml.set_nonblocking(true)?;
     let stop = Arc::new(AtomicBool::new(false));
-    let modem = Arc::new(Mutex::new(Modem { api, radio_on: api > 13, legacy: api <= 13, samsung_call_details, sms_ref: 0, call: None, conns: Vec::new() }));
+    let modem = Arc::new(Mutex::new(Modem {
+        api, radio_on: api > 13, data_enabled, data_active: false,
+        samsung_call_details, legacy: api <= 13, sms_ref: 0, call: None, conns: Vec::new(),
+    }));
 
     let (st1, m1) = (stop.clone(), modem.clone());
     let j1 = thread::spawn(move || {
@@ -276,6 +315,18 @@ pub fn start_rild_for_api(root: &Path, modem_sock: &Path, samsung_call_details: 
                         (Some("SMS"), Some(from), Some(txt)) => {
                             let mut p = Vec::new(); put_str(&mut p, Some(&encode_deliver_pdu(from, txt)));
                             broadcast_unsol(&m2, 1003, &p);
+                        }
+                        (Some("DATA"), Some(val), _) => {
+                            let on = val != "0";
+                            let legacy = {
+                                let mut g = m2.lock().unwrap();
+                                g.data_enabled.store(on, Ordering::Relaxed);
+                                if !on { g.data_active = false; }
+                                g.legacy
+                            };
+                            let mut p = Vec::new();
+                            write_data_call_list(&mut p, legacy, on);
+                            broadcast_unsol(&m2, 1010, &p); // RIL_UNSOL_DATA_CALL_LIST_CHANGED
                         }
                         _ => {}
                     }

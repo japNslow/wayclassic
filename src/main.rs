@@ -18,6 +18,8 @@ fn usage() {
            wayclassic record <id> start|stop|toggle       Control screen recording (F9)\n  \
            wayclassic call <id> <number>                  Trigger an incoming phone call on virtual SIM\n  \
            wayclassic sms <id> <from> <text>              Deliver an incoming SMS (UTF-8 / Cyrillic) to virtual SIM\n  \
+           wayclassic net <id> status|on|off|block|unblock|clear\n  \
+                                                          Toggle mobile data and manage live DNS NXDOMAIN list\n  \
            wayclassic snapshot <id> <name>                Save an overlayfs /data snapshot\n  \
            wayclassic restore <id> <name>                 Restore a saved snapshot\n  \
            wayclassic delete <id>                         Remove an imported image\n  \
@@ -90,6 +92,22 @@ fn dispatch(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             let text = args[3..].join(" ");
             runtime::rild::send_modem_cmd(&sock, &format!("SMS {} {}", args[2], text))?;
             println!("Incoming SMS from {} delivered.", args[2]); Ok(())
+        }
+        "net" if args.len() >= 3 => {
+            let paths = store::ImagePaths::for_id(&args[1]);
+            let net_sock = paths.run.join("net.sock");
+            let modem_sock = paths.run.join("modem.sock");
+            let cmd = match (args[2].as_str(), args.get(3).map(String::as_str)) {
+                ("status", _) => "STATUS".to_string(),
+                ("on", _) => { let _ = runtime::rild::send_modem_cmd(&modem_sock, "DATA 1"); "DATA 1".into() }
+                ("off", _) => { let _ = runtime::rild::send_modem_cmd(&modem_sock, "DATA 0"); "DATA 0".into() }
+                ("block", Some(d)) => format!("BLOCK {d}"),
+                ("unblock", Some(d)) => format!("UNBLOCK {d}"),
+                ("clear", _) => "CLEAR".into(),
+                _ => { usage(); process::exit(2); }
+            };
+            print!("{}", runtime::dnsproxy::send_net_cmd(&net_sock, &cmd)?);
+            Ok(())
         }
         "snapshot" if args.len() >= 3 => {
             let p = runtime::overlay::create_snapshot(&store::ImagePaths::for_id(&args[1]), &args[2])?;

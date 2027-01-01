@@ -2,6 +2,7 @@ pub mod app_runner;
 pub mod binder32;
 pub mod binderfs;
 pub mod daemons;
+pub mod dnsproxy;
 pub mod elf;
 pub mod fixer;
 pub mod input;
@@ -81,9 +82,14 @@ pub fn run_vm(id: &str, opts: RunOpts) -> io::Result<()> {
     profiles::apply_profile_props(family, meta.api, &mut props);
     let (prop_tx, prop_rx) = mpsc::channel();
     let prop_srv = prop_service::start_prop_service(&root, meta.api, props, prop_tx)?;
-    let daemon_stubs = daemons::start_daemon_stubs(&root);
-    let ril_srv = rild::start_rild_for_api(&root, &paths.run.join("modem.sock"), family == profiles::RomFamily::TouchWiz, meta.api).ok();
-    println!("  [+] started /dev/socket/{{property_service,netd,vold,rild}} + /dev/__properties__ (api={})", meta.api);
+    let data_enabled = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let daemon_stubs = daemons::start_daemon_stubs_with_data(&root, data_enabled.clone());
+    let ril_srv = rild::start_rild_with_data(
+        &root, &paths.run.join("modem.sock"), family == profiles::RomFamily::TouchWiz, meta.api, data_enabled.clone(),
+    ).ok();
+    let net_sock = paths.run.join("net.sock");
+    let net_srv = dnsproxy::start_net_proxy(&net_sock, &paths.base.join("nxdomain.txt"), data_enabled).ok();
+    println!("  [+] started /dev/socket/{{property_service,netd,vold,rild}} + virtual mobile DNS ({})", net_sock.display());
 
     let binder_dir = root.join("dev/binderfs");
     let mut b32_handle = None;
@@ -185,6 +191,7 @@ pub fn run_vm(id: &str, opts: RunOpts) -> io::Result<()> {
     }
     prop_srv.stop();
     daemon_stubs.stop();
+    if let Some(n) = net_srv { n.stop(); }
     if let Some(r) = ril_srv { r.stop(); }
     if let Some(mut bd) = binderd_child { let _ = bd.kill(); let _ = bd.wait(); }
     if let Some(mut gl) = gl_child { let _ = gl.kill(); let _ = gl.wait(); }

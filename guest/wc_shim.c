@@ -13,6 +13,7 @@
 #include <sys/types.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include "wc_dns.h"
 
 #if defined(__aarch64__)
 #define WC_QEMU_BIN "/usr/bin/qemu-aarch64"

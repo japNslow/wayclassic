@@ -180,3 +180,32 @@ fn rild_accepts_sub1_preamble_and_replies_to_requests() {
     srv.stop();
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn dns_proxy_nxdomain_and_apn_injection() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    use wayclassic::runtime::{dnsproxy, fixer};
+
+    assert_eq!(dnsproxy::normalize_domain(" https://*.YouTube.com/watch ").as_deref(), Some("youtube.com"));
+    let root = tmp_dir("dns_apn");
+    fs::create_dir_all(root.join("system/etc")).unwrap();
+    fs::write(root.join("system/etc/apns-conf.xml"), "<apns version=\"7\">\n</apns>\n").unwrap();
+    fixer::ensure_wayclassic_apn(&root).unwrap();
+    let xml = fs::read_to_string(root.join("system/etc/apns-conf.xml")).unwrap();
+    assert!(xml.contains("mcc=\"250\"") && xml.contains("mnc=\"01\"") && xml.contains("WayClassic Internet"));
+
+    let sock = root.join("net.sock");
+    let bl = root.join("nxdomain.txt");
+    let data = Arc::new(AtomicBool::new(true));
+    let srv = dnsproxy::start_net_proxy(&sock, &bl, data).unwrap();
+    assert!(dnsproxy::send_net_cmd(&sock, "BLOCK youtube.com").unwrap().starts_with("OK BLOCKED youtube.com"));
+    assert_eq!(dnsproxy::send_net_cmd(&sock, "RESOLVE m.youtube.com 2").unwrap(), "NXDOMAIN\n");
+    assert_eq!(dnsproxy::send_net_cmd(&sock, "DATA 0").unwrap(), "OK DATA=0\n");
+    assert_eq!(dnsproxy::send_net_cmd(&sock, "RESOLVE example.com 2").unwrap(), "OFFLINE\n");
+    let st = dnsproxy::send_net_cmd(&sock, "STATUS").unwrap();
+    assert!(st.contains("DATA=0") && st.contains("BLOCKED=youtube.com") && st.contains("m.youtube.com:1"));
+    assert!(dnsproxy::send_net_cmd(&sock, "UNBLOCK youtube.com").unwrap().starts_with("OK UNBLOCKED"));
+    srv.stop();
+    fs::remove_dir_all(root).unwrap();
+}

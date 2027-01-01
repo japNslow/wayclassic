@@ -43,3 +43,7 @@ int set_screen_state(int on) {
     pthread_mutex_unlock(&lock);
     return result;
 }
+
+/* Jelly Bean 4.1 (API 16) PowerManagerService uses libsuspend instead of set_screen_state. */
+int autosuspend_enable(void)  { return set_screen_state(0); }
+int autosuspend_disable(void) { return set_screen_state(1); }

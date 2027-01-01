@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel,
     QLineEdit, QPushButton, QVBoxLayout, QWidget,
 )
+from wayclassic_net_ui import MobileNetCard
 
 STYLE = """
 QWidget { background: #141820; color: #e5e7eb; font-family: 'Inter', 'Sans'; font-size: 13px; }
@@ -149,6 +150,10 @@ class WayClassicPanel(QWidget):
         b_sms.clicked.connect(self._send_sms)
         l3.addWidget(b_sms)
         root.addWidget(c3)
+
+        net_sock = str(Path(self.modem_sock).with_name("net.sock"))
+        self.net_card = MobileNetCard(net_sock, self.modem_sock, lambda msg: self.status.setText(msg))
+        root.addWidget(self.net_card)
 
         self.status = QLabel("● Готово · WayClassic H+")
         self.status.setObjectName("status")

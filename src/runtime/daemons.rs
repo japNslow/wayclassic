@@ -22,12 +22,19 @@ impl DaemonStubs {
     }
 }
 
-fn reply_for(line: &str) -> String {
+fn reply_for(line: &str, data_on: bool) -> String {
     let mut parts = line.split_whitespace();
     let seq = parts.next().unwrap_or("0");
     let cmd = parts.next().unwrap_or("");
     let sub = parts.next().unwrap_or("");
+    if cmd == "interface" && sub == "list" {
+        return format!("110 {seq} lo\0110 {seq} rmnet0\0200 {seq} Interface list completed\0");
+    }
     if cmd == "interface" && sub == "getcfg" {
+        let iface = parts.next().unwrap_or("");
+        if iface == "rmnet0" && data_on {
+            return format!("213 {seq} 02:00:00:00:00:00 10.0.2.15 24 up broadcast running multicast\0");
+        }
         return format!("213 {seq} 02:00:00:00:00:00 0.0.0.0 0 down\0");
     }
     if cmd == "volume" && sub == "list" {
@@ -36,7 +43,7 @@ fn reply_for(line: &str) -> String {
     format!("200 {seq} 0\0")
 }
 
-fn spawn_one(sock_path: std::path::PathBuf, stop: Arc<AtomicBool>) -> io::Result<JoinHandle<()>> {
+fn spawn_one(sock_path: std::path::PathBuf, stop: Arc<AtomicBool>, data_flag: Arc<AtomicBool>) -> io::Result<JoinHandle<()>> {
     if sock_path.exists() { let _ = fs::remove_file(&sock_path); }
     if let Some(p) = sock_path.parent() { fs::create_dir_all(p)?; }
     let listener = UnixListener::bind(&sock_path)?;
@@ -56,7 +63,7 @@ fn spawn_one(sock_path: std::path::PathBuf, stop: Arc<AtomicBool>) -> io::Result
                                 while let Some(pos) = acc.iter().position(|&b| b == 0 || b == b'\n') {
                                     let msg = String::from_utf8_lossy(&acc[..pos]).trim().to_string();
                                     acc.drain(..=pos);
-                                    if !msg.is_empty() && conn.write_all(reply_for(&msg).as_bytes()).is_err() { break; }
+                                    if !msg.is_empty() && conn.write_all(reply_for(&msg, data_flag.load(Ordering::Relaxed)).as_bytes()).is_err() { break; }
                                 }
                             }
                             Err(ref e) if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut => continue,
@@ -72,10 +79,14 @@ fn spawn_one(sock_path: std::path::PathBuf, stop: Arc<AtomicBool>) -> io::Result
 }
 
 pub fn start_daemon_stubs(root: &Path) -> DaemonStubs {
+    start_daemon_stubs_with_data(root, Arc::new(AtomicBool::new(true)))
+}
+
+pub fn start_daemon_stubs_with_data(root: &Path, data_flag: Arc<AtomicBool>) -> DaemonStubs {
     let stop = Arc::new(AtomicBool::new(false));
     let mut joins = Vec::new();
     for name in ["netd", "vold", "mdns", "dir_enc_report", "epm"] {
-        if let Ok(j) = spawn_one(root.join("dev/socket").join(name), stop.clone()) { joins.push(j); }
+        if let Ok(j) = spawn_one(root.join("dev/socket").join(name), stop.clone(), data_flag.clone()) { joins.push(j); }
     }
     DaemonStubs { stop, joins }
 }
