@@ -1,7 +1,7 @@
 //! Host-side virtual mobile DNS resolver & live NXDOMAIN filter (`/dev/wc_run/net.sock`).
 //! Never modifies host networking, `/etc/resolv.conf`, or firewall rules.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{IpAddr, ToSocketAddrs};
@@ -17,8 +17,10 @@ const MAX_RECENT: usize = 16;
 
 struct NetState {
     blocked: BTreeSet<String>,
+    mapped: BTreeMap<String, String>,
     recent: VecDeque<(String, bool)>,
     blocklist_file: PathBuf,
+    map_file: PathBuf,
 }
 
 pub struct DnsHandle {
@@ -61,13 +63,25 @@ impl NetState {
                 if let Some(d) = normalize_domain(line) { blocked.insert(d); }
             }
         }
-        Self { blocked, recent: VecDeque::new(), blocklist_file: path }
+        let map_file = path.with_file_name("dnsmap.txt");
+        let mut mapped = BTreeMap::new();
+        if let Ok(text) = fs::read_to_string(&map_file) {
+            for line in text.lines() {
+                let mut it = line.split_whitespace();
+                if let (Some(d), Some(ip)) = (it.next().and_then(normalize_domain), it.next()) {
+                    mapped.insert(d, ip.to_string());
+                }
+            }
+        }
+        Self { blocked, mapped, recent: VecDeque::new(), blocklist_file: path, map_file }
     }
 
     fn save(&self) {
         if let Some(p) = self.blocklist_file.parent() { let _ = fs::create_dir_all(p); }
         let body: String = self.blocked.iter().map(|d| format!("{d}\n")).collect();
         let _ = fs::write(&self.blocklist_file, body);
+        let mbody: String = self.mapped.iter().map(|(d, ip)| format!("{d} {ip}\n")).collect();
+        let _ = fs::write(&self.map_file, mbody);
     }
 
     fn note_recent(&mut self, host: String, blocked: bool) {
@@ -98,9 +112,17 @@ fn handle_cmd(line: &str, state: &Arc<Mutex<NetState>>, data_flag: &Arc<AtomicBo
             let af: i32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
             if !data_flag.load(Ordering::Relaxed) { return "OFFLINE\n".into(); }
             let Some(host) = normalize_domain(raw_host) else { return "NXDOMAIN\n".into(); };
-            let blocked = is_domain_blocked(&host, &state.lock().unwrap().blocked);
+            let (blocked, mapped_ip) = {
+                let g = state.lock().unwrap();
+                let blk = is_domain_blocked(&host, &g.blocked);
+                let mip = g.mapped.iter()
+                    .find(|(d, _)| host == **d || (host.len() > d.len() && host.ends_with(d.as_str()) && host.as_bytes()[host.len() - d.len() - 1] == b'.'))
+                    .map(|(_, ip)| ip.clone());
+                (blk, mip)
+            };
             state.lock().unwrap().note_recent(host.clone(), blocked);
             if blocked { return "NXDOMAIN\n".into(); }
+            if let Some(ip) = mapped_ip { return format!("OK {ip}\n"); }
             let ips = resolve_host(&host, af);
             if ips.is_empty() { return "NXDOMAIN\n".into(); }
             let list: Vec<String> = ips.into_iter().map(|ip| ip.to_string()).collect();
@@ -132,6 +154,22 @@ fn handle_cmd(line: &str, state: &Arc<Mutex<NetState>>, data_flag: &Arc<AtomicBo
                 g.blocked.remove(&d);
                 g.save();
                 format!("OK UNBLOCKED {d}\n")
+            } else { "ERR invalid domain\n".into() }
+        }
+        "MAP" => {
+            if let (Some(d), Some(ip)) = (parts.next().and_then(normalize_domain), parts.next()) {
+                let mut g = state.lock().unwrap();
+                g.mapped.insert(d.clone(), ip.to_string());
+                g.save();
+                format!("OK MAPPED {d} -> {ip}\n")
+            } else { "ERR usage: MAP <domain> <ip>\n".into() }
+        }
+        "UNMAP" => {
+            if let Some(d) = parts.next().and_then(normalize_domain) {
+                let mut g = state.lock().unwrap();
+                g.mapped.remove(&d);
+                g.save();
+                format!("OK UNMAPPED {d}\n")
             } else { "ERR invalid domain\n".into() }
         }
         "CLEAR" => {

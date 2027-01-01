@@ -206,6 +206,10 @@ fn dns_proxy_nxdomain_and_apn_injection() {
     let st = dnsproxy::send_net_cmd(&sock, "STATUS").unwrap();
     assert!(st.contains("DATA=0") && st.contains("BLOCKED=youtube.com") && st.contains("m.youtube.com:1"));
     assert!(dnsproxy::send_net_cmd(&sock, "UNBLOCK youtube.com").unwrap().starts_with("OK UNBLOCKED"));
+    assert_eq!(dnsproxy::send_net_cmd(&sock, "DATA 1").unwrap(), "OK DATA=1\n");
+    assert!(dnsproxy::send_net_cmd(&sock, "MAP gdata.youtube.com 127.0.0.1").unwrap().starts_with("OK MAPPED"));
+    assert_eq!(dnsproxy::send_net_cmd(&sock, "RESOLVE gdata.youtube.com 2").unwrap(), "OK 127.0.0.1\n");
+    assert!(dnsproxy::send_net_cmd(&sock, "UNMAP gdata.youtube.com").unwrap().starts_with("OK UNMAPPED"));
     srv.stop();
     fs::remove_dir_all(root).unwrap();
 }

@@ -139,4 +139,23 @@ struct hostent *gethostbyname2(const char *name, int af) {
     return &he;
 }
 struct hostent *gethostbyname(const char *name) { return gethostbyname2(name, AF_INET); }
+
+/* Redirect guest loopback port 80 (mapped domains like gdata.youtube.com -> 127.0.0.1)
+ * to an unprivileged host local HTTP server port (default 18080) without root. */
+int connect(int fd, const struct sockaddr *addr, socklen_t len) {
+    struct sockaddr_in redir;
+    if (addr && len >= (socklen_t)sizeof(struct sockaddr_in) && addr->sa_family == AF_INET) {
+        const struct sockaddr_in *s4 = (const struct sockaddr_in *)addr;
+        if (s4->sin_addr.s_addr == htonl(INADDR_LOOPBACK) && s4->sin_port == htons(80)) {
+            const char *envp = getenv("WAYCLASSIC_HTTP_PORT");
+            int port = (envp && *envp) ? atoi(envp) : 18080;
+            if (port > 0 && port <= 65535) {
+                redir = *s4;
+                redir.sin_port = htons((uint16_t)port);
+                addr = (const struct sockaddr *)&redir;
+            }
+        }
+    }
+    return (int)syscall(SYS_connect, fd, addr, len);
+}
 #endif

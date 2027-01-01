@@ -103,6 +103,8 @@ fn dispatch(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 ("off", _) => { let _ = runtime::rild::send_modem_cmd(&modem_sock, "DATA 0"); "DATA 0".into() }
                 ("block", Some(d)) => format!("BLOCK {d}"),
                 ("unblock", Some(d)) => format!("UNBLOCK {d}"),
+                ("map", Some(d)) if args.len() >= 5 => format!("MAP {d} {}", args[4]),
+                ("unmap", Some(d)) => format!("UNMAP {d}"),
                 ("clear", _) => "CLEAR".into(),
                 _ => { usage(); process::exit(2); }
             };
