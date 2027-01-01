@@ -107,7 +107,7 @@ pub fn run_vm(id: &str, dry_run: bool) -> io::Result<()> {
     let input_sock = paths.run.join("input.sock");
     let evdev_sock = paths.run.join("event0.sock");
     let _fb = init_fb_file(&fb_path, meta.width, meta.height)?;
-    let input_srv = input::start_input_server(&input_sock, &evdev_sock, &root.join("dev/input/event0"), meta.abi == "arm64-v8a").ok();
+    let input_srv = input::start_input_server(&input_sock, &evdev_sock, &root.join("dev/input/event0"), meta.abi == "arm64-v8a", meta.api <= 13).ok();
     let display_bin = find_asset("build/wayclassic-display");
     let mut display_child = if display_bin.is_file() {
         Some(runner::spawn_display(&display_bin, &fb_path, &input_sock, &format!("wayclassic 0.2.1 — {}", meta.name))?)

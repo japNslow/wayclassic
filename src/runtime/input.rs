@@ -53,7 +53,7 @@ fn push_ev(out: &mut Vec<u8>, wide64: bool, ev_type: u16, code: u16, value: i32)
     out.extend_from_slice(&encode_evdev(wide64, ev_type, code, value));
 }
 
-pub fn start_input_server(sock_path: &Path, evdev_sock: &Path, evdev_node: &Path, wide64: bool) -> io::Result<InputServerHandle> {
+pub fn start_input_server(sock_path: &Path, evdev_sock: &Path, evdev_node: &Path, wide64: bool, mt_type_a: bool) -> io::Result<InputServerHandle> {
     for p in [sock_path, evdev_sock] {
         if p.exists() { let _ = fs::remove_file(p); }
         if let Some(d) = p.parent() { fs::create_dir_all(d)?; }
@@ -94,21 +94,35 @@ pub fn start_input_server(sock_path: &Path, evdev_sock: &Path, evdev_node: &Path
                             let val = i32::from_le_bytes(pkt[16..20].try_into().unwrap());
                             let mut batch = Vec::with_capacity(112);
                             if kind == INPUT_TOUCH && val != 0 {
-                                if !down {
-                                    push_ev(&mut batch, wide64, 3, 0x2f, 0);
-                                    push_ev(&mut batch, wide64, 3, 0x39, 1);
-                                    push_ev(&mut batch, wide64, 3, 0x30, 5);
-                                    push_ev(&mut batch, wide64, 1, 330, 1);
+                                if mt_type_a {
+                                    push_ev(&mut batch, wide64, 3, 0x35, x);
+                                    push_ev(&mut batch, wide64, 3, 0x36, y);
+                                    push_ev(&mut batch, wide64, 3, 0x30, 20);
+                                    push_ev(&mut batch, wide64, 0, 2, 0); // SYN_MT_REPORT
+                                    push_ev(&mut batch, wide64, 0, 0, 0); // SYN_REPORT
                                     down = true;
+                                } else {
+                                    if !down {
+                                        push_ev(&mut batch, wide64, 3, 0x2f, 0);
+                                        push_ev(&mut batch, wide64, 3, 0x39, 1);
+                                        push_ev(&mut batch, wide64, 3, 0x30, 5);
+                                        push_ev(&mut batch, wide64, 1, 330, 1);
+                                        down = true;
+                                    }
+                                    push_ev(&mut batch, wide64, 3, 0x35, x);
+                                    push_ev(&mut batch, wide64, 3, 0x36, y);
+                                    push_ev(&mut batch, wide64, 0, 0, 0);
                                 }
-                                push_ev(&mut batch, wide64, 3, 0x35, x);
-                                push_ev(&mut batch, wide64, 3, 0x36, y);
-                                push_ev(&mut batch, wide64, 0, 0, 0);
                             } else if kind == INPUT_TOUCH {
-                                push_ev(&mut batch, wide64, 3, 0x2f, 0);
-                                push_ev(&mut batch, wide64, 3, 0x39, -1);
-                                push_ev(&mut batch, wide64, 1, 330, 0);
-                                push_ev(&mut batch, wide64, 0, 0, 0);
+                                if mt_type_a {
+                                    push_ev(&mut batch, wide64, 0, 2, 0); // SYN_MT_REPORT (no contacts = up)
+                                    push_ev(&mut batch, wide64, 0, 0, 0); // SYN_REPORT
+                                } else {
+                                    push_ev(&mut batch, wide64, 3, 0x2f, 0);
+                                    push_ev(&mut batch, wide64, 3, 0x39, -1);
+                                    push_ev(&mut batch, wide64, 1, 330, 0);
+                                    push_ev(&mut batch, wide64, 0, 0, 0);
+                                }
                                 down = false;
                             } else if kind == INPUT_KEY {
                                 push_ev(&mut batch, wide64, 1, code, val);

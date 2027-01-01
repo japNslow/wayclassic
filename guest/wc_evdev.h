@@ -55,18 +55,18 @@ static int wc_evdev_ioctl(unsigned long req, void *arg) {
         unsigned ev = nr - 0x20;
         if (ev == 0) { wc_ev_setbit(arg, sz, 0); wc_ev_setbit(arg, sz, 1); wc_ev_setbit(arg, sz, 3); }
         else if (ev == 1) { int ks[] = { 102, 114, 115, 116, 139, 158, 330 }; for (int i = 0; i < 7; i++) wc_ev_setbit(arg, sz, (unsigned)ks[i]); }
-        else if (ev == 3) { int as[] = { 0x2f, 0x30, 0x35, 0x36, 0x39 }; for (int i = 0; i < 5; i++) wc_ev_setbit(arg, sz, (unsigned)as[i]); }
+        else if (ev == 3) { int as[] = { 0x00, 0x01, 0x2f, 0x30, 0x35, 0x36, 0x39 }; for (int i = 0; i < 7; i++) wc_ev_setbit(arg, sz, (unsigned)as[i]); }
         return (int)sz;
     }
-    if (nr >= 0x40 && nr < 0x80 && sz >= 24) {
+    if (nr >= 0x40 && nr < 0x80 && sz >= 20) {
         int32_t info[6] = { 0, 0, 0, 0, 0, 0 };
         unsigned a = nr - 0x40;
-        if (a == 0x35) info[2] = g_ev_w - 1;
-        else if (a == 0x36) info[2] = g_ev_h - 1;
+        if (a == 0x00 || a == 0x35) info[2] = g_ev_w - 1;
+        else if (a == 0x01 || a == 0x36) info[2] = g_ev_h - 1;
         else if (a == 0x2f) info[2] = 9;
         else if (a == 0x30) info[2] = 255;
         else if (a == 0x39) info[2] = 65535;
-        memcpy(arg, info, 24);
+        memcpy(arg, info, sz < 24 ? sz : 24);
         return 0;
     }
     if (sz > 0 && ((req >> 30) & 2u)) memset(arg, 0, sz);

@@ -68,7 +68,7 @@ pub fn profile_park_apks(family: RomFamily) -> &'static [&'static str] {
             "com.qualcomm.location.apk", "com.qualcomm.location.odex",
             "AccuweatherPhone2013.apk", "AccuweatherPhone2013.odex",
         ],
-        RomFamily::HtcSense => &["SetupWizard.apk", "HTCSetupWizard.apk"],
+        RomFamily::HtcSense => &["SetupWizard.apk", "HTCSetupWizard.apk", "HtcLockScreen.apk", "Idlescreen_Base.apk", "IdleScreen_Stock.apk"],
         RomFamily::Miui => &["Provision.apk", "SetupWizard.apk"],
         RomFamily::Generic => &["SetupWizard.apk"],
     }
