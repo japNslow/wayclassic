@@ -43,6 +43,7 @@ static void send_input(int fd, uint32_t kind, int32_t x, int32_t y, uint32_t cod
 static struct sockaddr_un recorder = { .sun_family = AF_UNIX };
 static char rec_state[sizeof(recorder.sun_path)];
 static char rot_sock_path[sizeof(recorder.sun_path)];
+static char rot_state_path[sizeof(recorder.sun_path)];
 static const char *title;
 
 static int open_rot_sock(const char *path) {
@@ -74,11 +75,17 @@ static void map_touch(int mx, int my, int ww, int wh, uint32_t fw, uint32_t fh, 
     }
 }
 
+static void write_rot_state(int deg) {
+    FILE *f = fopen(rot_state_path, "w");
+    if (f) { fprintf(f, "%d\n", deg); fclose(f); }
+}
+
 static void apply_rotation(SDL_Window *win, int *rot, int next) {
     next = ((next % 360) + 360) % 360;
     if (next == *rot) return;
     int was_land = (*rot == 90 || *rot == 270), is_land = (next == 90 || next == 270);
     *rot = next;
+    write_rot_state(next);
     if (was_land != is_land) {
         int ww = 0, wh = 0;
         SDL_GetWindowSize(win, &ww, &wh);
@@ -107,6 +114,10 @@ int main(int argc, char **argv) {
     snprintf(recorder.sun_path, sizeof(recorder.sun_path), "%s.rec", fb_path);
     snprintf(rec_state, sizeof(rec_state), "%s.active", fb_path);
     snprintf(rot_sock_path, sizeof(rot_sock_path), "%s.rot", fb_path);
+    const char *slash = strrchr(fb_path, '/');
+    if (slash) snprintf(rot_state_path, sizeof(rot_state_path), "%.*s/rotation", (int)(slash - fb_path), fb_path);
+    else snprintf(rot_state_path, sizeof(rot_state_path), "rotation");
+    write_rot_state(0);
     title = argc >= 4 ? argv[3] : "wayclassic";
 
     int fd = open(fb_path, O_RDONLY);
