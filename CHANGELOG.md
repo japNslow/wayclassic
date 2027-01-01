@@ -24,10 +24,11 @@ Target: Samsung Galaxy S3 Neo `GT-I9301I`, Android 4.4.2 TouchWiz (`KOT49H.I9301
   - Host Mesa Intel Iris Xe surfaceless GLES 2.0 server (`glserver/wayclassic_gl.c`) + ARM32/ARM64 guest `libEGL_wayclassic.so`, `libGLESv1_CM_wayclassic.so`, `libGLESv2_wayclassic.so` with zero-copy `SCM_RIGHTS` `OP_EGL_SWAP_FD`, shadow IBO client vertex array upload, texture binding restore in `surf_create()`, and fast 32-bit `hwcomposer` blending.
   - Raised Binder max threads from 4 to Android's native 15 (`guest/wc_binder32.c`), eliminating `ActivityManager` `ContentProvider` Binder-pool deadlocks, and virtualized `stat`/`lstat`/`fstat` UIDs in `guest/wc_shim.c` (fixing MultiDex apps).
   - Verified live with **zero crashes**: full regular **TouchWiz Home (`SecLauncher3`)**, App Drawer, **Settings → About device**, Samsung Keyboard, and crisp glyph rendering.
-- **Virtual Cellular SIM, Voice Calls & Cyrillic SMS (`src/runtime/rild.rs`, `ril_sim.rs`, `ril_pdu.rs`)**:
+- **Virtual Cellular SIM, Voice Calls, Cyrillic SMS & Companion GUI Panel (`src/runtime/rild.rs`, `ril_sim.rs`, `ril_pdu.rs`, `display/wayclassic_panel.py`)**:
   - Universal `/dev/socket/rild` Android RIL v9 emulator (`WayClassic` carrier, `USIM READY`, `HSPA+` data `H` icon + signal bars, `I9301IXXUANF5-WC` baseband).
-  - Live outgoing/incoming voice calls (auto-ring/answer timer + hangup) and two-way GSM 03.40 SMS (UCS-2 Cyrillic + GSM 7-bit + automatic echo replies).
-  - Added CLI triggers: `wayclassic call <id> <number>`, `wayclassic hangup <id>`, and `wayclassic sms <id> <from> <text>`.
+  - Profile-gated Samsung/Qualcomm `CallDetails` (`call_type`, `call_domain`, `extrasCsv`, extra flag) in `GET_CURRENT_CALLS` (`RIL.responseCallList`) plus `UDUB (72)` & `ANSWER` modem command — eliminating `CallDetails.setExtrasFromCsv` NPEs so outgoing/incoming calls transition cleanly (`DIALING → ALERTING → ACTIVE`) and hang up instantly without freezing `InCallScreen`.
+  - Two-way GSM 03.40 SMS (UCS-2 Cyrillic + GSM 7-bit + automatic echo replies) and CLI triggers (`wayclassic call`, `wayclassic hangup`, `wayclassic sms`).
+  - Auto-launched dark PySide6 companion GUI remote panel (`display/wayclassic_panel.py`) alongside the phone display with hardware buttons (Back, Home, Menu, Volume−/+, Power), virtual SIM call controls (Call/Answer/Hangup), and Cyrillic SMS sender with quick presets over concurrent multi-client `input.sock` + `modem.sock`.
 
 ### Next Up (`v0.2.2`)
 - Host audio output (PipeWire/SDL2) including `PowerOn.ogg` boot sound and UI/ringtone audio.

@@ -71,7 +71,7 @@ fn test_ril_pdu_and_virtual_sim() {
 
     let root = tmp_dir("ril");
     let msock = root.join("modem.sock");
-    let srv = rild::start_rild(&root, &msock).unwrap();
+    let srv = rild::start_rild(&root, &msock, true).unwrap();
     let mut s = UnixStream::connect(root.join("dev/socket/rild")).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
     // Drain initial unsolicited frame (RIL_UNSOL_RIL_CONNECTED = 1034)

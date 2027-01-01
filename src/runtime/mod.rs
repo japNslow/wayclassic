@@ -70,7 +70,7 @@ pub fn run_vm(id: &str, dry_run: bool) -> io::Result<()> {
     let (prop_tx, prop_rx) = mpsc::channel();
     let prop_srv = prop_service::start_prop_service(&root, meta.api, props, prop_tx)?;
     let daemon_stubs = daemons::start_daemon_stubs(&root);
-    let ril_srv = rild::start_rild(&root, &paths.run.join("modem.sock")).ok();
+    let ril_srv = rild::start_rild(&root, &paths.run.join("modem.sock"), family == profiles::RomFamily::TouchWiz).ok();
     println!("  [+] started /dev/socket/{{property_service,netd,vold,rild}} + /dev/__properties__ (api={})", meta.api);
 
     let binder_dir = root.join("dev/binderfs");
@@ -114,6 +114,14 @@ pub fn run_vm(id: &str, dry_run: bool) -> io::Result<()> {
     } else {
         eprintln!("wayclassic: display binary missing (run `make display`)"); None
     };
+    let modem_sock = paths.run.join("modem.sock");
+    let panel_script = find_asset("display/wayclassic_panel.py");
+    let panel_child: Option<Child> = if display_child.is_some() && panel_script.is_file() {
+        match runner::spawn_panel(&panel_script, &input_sock, &modem_sock, &meta.name) {
+            Ok(ch) => { println!("  [+] started wayclassic GUI panel"); Some(ch) }
+            Err(e) => { eprintln!("  [!] GUI panel unavailable: {e}"); None }
+        }
+    } else { None };
 
     let all_svcs = load_services(&paths.services_file).unwrap_or_default();
     let children: Arc<Mutex<Vec<(String, Child)>>> = Arc::new(Mutex::new(Vec::new()));
@@ -132,6 +140,7 @@ pub fn run_vm(id: &str, dry_run: bool) -> io::Result<()> {
         }
     }
     if let Some(ref mut disp) = display_child { let _ = disp.wait(); }
+    if let Some(mut pnl) = panel_child { let _ = pnl.kill(); let _ = pnl.wait(); }
     for (name, mut ch) in std::mem::take(&mut *children.lock().unwrap()) {
         let _ = ch.kill(); let _ = ch.wait(); println!("  [-] stopped {name}");
     }

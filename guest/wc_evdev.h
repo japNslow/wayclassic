@@ -54,7 +54,7 @@ static int wc_evdev_ioctl(unsigned long req, void *arg) {
         memset(arg, 0, sz);
         unsigned ev = nr - 0x20;
         if (ev == 0) { wc_ev_setbit(arg, sz, 0); wc_ev_setbit(arg, sz, 1); wc_ev_setbit(arg, sz, 3); }
-        else if (ev == 1) { int ks[] = { 102, 116, 139, 158, 330 }; for (int i = 0; i < 5; i++) wc_ev_setbit(arg, sz, (unsigned)ks[i]); }
+        else if (ev == 1) { int ks[] = { 102, 114, 115, 116, 139, 158, 330 }; for (int i = 0; i < 7; i++) wc_ev_setbit(arg, sz, (unsigned)ks[i]); }
         else if (ev == 3) { int as[] = { 0x2f, 0x30, 0x35, 0x36, 0x39 }; for (int i = 0; i < 5; i++) wc_ev_setbit(arg, sz, (unsigned)as[i]); }
         return (int)sz;
     }

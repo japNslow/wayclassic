@@ -113,6 +113,23 @@ pub fn spawn_display(display_bin: &Path, fb_path: &Path, input_sock: &Path, titl
         .spawn()
 }
 
+/// Launch the companion PySide6 GUI remote control panel (navigation, volume, power, virtual SIM calls & SMS).
+pub fn spawn_panel(panel_script: &Path, input_sock: &Path, modem_sock: &Path, title: &str) -> io::Result<Child> {
+    Command::new("python3")
+        .arg(panel_script)
+        .arg(input_sock)
+        .arg(modem_sock)
+        .arg(title)
+        .env_remove("__NV_PRIME_RENDER_OFFLOAD")
+        .env_remove("__VK_LAYER_NV_optimus")
+        .env_remove("DRI_PRIME")
+        .env("QT_OPENGL", "software")
+        .env("MESA_LOADER_DRIVER_OVERRIDE", "iris")
+        .env("__GLX_VENDOR_LIBRARY_NAME", "mesa")
+        .env("__EGL_VENDOR_LIBRARY_FILENAMES", "/usr/share/glvnd/egl_vendor.d/50_mesa.json")
+        .spawn()
+}
+
 /// Spawn a single ARM32 or ARM64 Android guest service under qemu-arm / qemu-aarch64.
 pub fn spawn_guest_service(
     root: &Path, log_dir: &Path, meta: &ImageMeta, fb_path: &Path, binder32_sock: Option<&Path>, svc: &ServiceSpec,

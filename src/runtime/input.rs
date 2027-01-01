@@ -79,43 +79,46 @@ pub fn start_input_server(sock_path: &Path, evdev_sock: &Path, evdev_node: &Path
     });
     let stop_bg = stop.clone();
     let j_in = thread::spawn(move || {
-        let mut down = false;
         while !stop_bg.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
-                    let mut pkt = [0u8; 20];
-                    while stream.read_exact(&mut pkt).is_ok() {
-                        let kind = u32::from_le_bytes(pkt[0..4].try_into().unwrap());
-                        let x = i32::from_le_bytes(pkt[4..8].try_into().unwrap());
-                        let y = i32::from_le_bytes(pkt[8..12].try_into().unwrap());
-                        let code = u32::from_le_bytes(pkt[12..16].try_into().unwrap()) as u16;
-                        let val = i32::from_le_bytes(pkt[16..20].try_into().unwrap());
-                        let mut batch = Vec::with_capacity(112);
-                        if kind == INPUT_TOUCH && val != 0 {
-                            if !down {
+                    let cli = clients.clone();
+                    thread::spawn(move || {
+                        let mut down = false;
+                        let mut pkt = [0u8; 20];
+                        while stream.read_exact(&mut pkt).is_ok() {
+                            let kind = u32::from_le_bytes(pkt[0..4].try_into().unwrap());
+                            let x = i32::from_le_bytes(pkt[4..8].try_into().unwrap());
+                            let y = i32::from_le_bytes(pkt[8..12].try_into().unwrap());
+                            let code = u32::from_le_bytes(pkt[12..16].try_into().unwrap()) as u16;
+                            let val = i32::from_le_bytes(pkt[16..20].try_into().unwrap());
+                            let mut batch = Vec::with_capacity(112);
+                            if kind == INPUT_TOUCH && val != 0 {
+                                if !down {
+                                    push_ev(&mut batch, wide64, 3, 0x2f, 0);
+                                    push_ev(&mut batch, wide64, 3, 0x39, 1);
+                                    push_ev(&mut batch, wide64, 3, 0x30, 5);
+                                    push_ev(&mut batch, wide64, 1, 330, 1);
+                                    down = true;
+                                }
+                                push_ev(&mut batch, wide64, 3, 0x35, x);
+                                push_ev(&mut batch, wide64, 3, 0x36, y);
+                                push_ev(&mut batch, wide64, 0, 0, 0);
+                            } else if kind == INPUT_TOUCH {
                                 push_ev(&mut batch, wide64, 3, 0x2f, 0);
-                                push_ev(&mut batch, wide64, 3, 0x39, 1);
-                                push_ev(&mut batch, wide64, 3, 0x30, 5);
-                                push_ev(&mut batch, wide64, 1, 330, 1);
-                                down = true;
+                                push_ev(&mut batch, wide64, 3, 0x39, -1);
+                                push_ev(&mut batch, wide64, 1, 330, 0);
+                                push_ev(&mut batch, wide64, 0, 0, 0);
+                                down = false;
+                            } else if kind == INPUT_KEY {
+                                push_ev(&mut batch, wide64, 1, code, val);
+                                push_ev(&mut batch, wide64, 0, 0, 0);
                             }
-                            push_ev(&mut batch, wide64, 3, 0x35, x);
-                            push_ev(&mut batch, wide64, 3, 0x36, y);
-                            push_ev(&mut batch, wide64, 0, 0, 0);
-                        } else if kind == INPUT_TOUCH {
-                            push_ev(&mut batch, wide64, 3, 0x2f, 0);
-                            push_ev(&mut batch, wide64, 3, 0x39, -1);
-                            push_ev(&mut batch, wide64, 1, 330, 0);
-                            push_ev(&mut batch, wide64, 0, 0, 0);
-                            down = false;
-                        } else if kind == INPUT_KEY {
-                            push_ev(&mut batch, wide64, 1, code, val);
-                            push_ev(&mut batch, wide64, 0, 0, 0);
+                            if !batch.is_empty() {
+                                cli.lock().unwrap().retain_mut(|c| c.write_all(&batch).is_ok());
+                            }
                         }
-                        if !batch.is_empty() {
-                            clients.lock().unwrap().retain_mut(|c| c.write_all(&batch).is_ok());
-                        }
-                    }
+                    });
                 }
                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(20)),
                 Err(_) => break,

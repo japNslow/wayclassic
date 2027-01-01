@@ -17,6 +17,7 @@ struct Call { index: i32, state: i32, is_mt: i32, number: String }
 
 struct Modem {
     radio_on: bool,
+    samsung_call_details: bool,
     sms_ref: i32,
     call: Option<Call>,
     conns: Vec<UnixStream>,
@@ -43,18 +44,24 @@ fn broadcast_unsol(m: &Arc<Mutex<Modem>>, unsol_id: i32, payload: &[u8]) {
     m.lock().unwrap().conns.retain_mut(|c| send_frame(c, &b).is_ok());
 }
 
-fn write_calls(out: &mut Vec<u8>, call: &Option<Call>) {
+fn write_calls(out: &mut Vec<u8>, call: &Option<Call>, samsung_call_details: bool) {
     let Some(c) = call else { put_i32(out, 0); return; };
     put_i32(out, 1);
     put_i32(out, c.state); put_i32(out, c.index);
     put_i32(out, if c.number.starts_with('+') { 145 } else { 129 });
     put_i32(out, 0); put_i32(out, c.is_mt); put_i32(out, 0); put_i32(out, 1); put_i32(out, 0);
+    if samsung_call_details {
+        // Samsung/Qualcomm CallDetails: call_type=VOICE(0), call_domain=CS(1), extrasCsv="", extra_flag=0
+        put_i32(out, 0); put_i32(out, 1); put_str(out, Some("")); put_i32(out, 0);
+    }
     put_str(out, Some(&c.number)); put_i32(out, 0);
     put_str(out, Some(&c.number)); put_i32(out, 0); put_i32(out, 0); // uusInfo absent
 }
 
 fn schedule_call_answer(m: Arc<Mutex<Modem>>) {
     thread::spawn(move || {
+        thread::sleep(Duration::from_millis(120));
+        broadcast_unsol(&m, 1001, &[]);
         thread::sleep(Duration::from_millis(600));
         { let mut g = m.lock().unwrap(); if let Some(ref mut c) = g.call { if c.state == 2 { c.state = 3; } } }
         broadcast_unsol(&m, 1001, &[]);
@@ -81,7 +88,10 @@ fn handle_req(m: &Arc<Mutex<Modem>>, req_id: i32, token: i32, data: &[u8], mut p
     put_i32(&mut out, 0); // RIL_E_SUCCESS
     match req_id {
         1 => ril_sim::write_sim_status(&mut out),
-        9 => write_calls(&mut out, &m.lock().unwrap().call),
+        9 => {
+            let g = m.lock().unwrap();
+            write_calls(&mut out, &g.call, g.samsung_call_details);
+        }
         10 => {
             let num = read_str(data, &mut pos).flatten().unwrap_or_else(|| "100".into());
             println!("  [rild] outgoing call -> {num}");
@@ -89,7 +99,7 @@ fn handle_req(m: &Arc<Mutex<Modem>>, req_id: i32, token: i32, data: &[u8], mut p
             schedule_call_answer(m.clone());
         }
         11 => put_str(&mut out, Some(ril_sim::IMSI)),
-        12 | 13 | 14 => {
+        12 | 13 | 14 | 72 => {
             m.lock().unwrap().call = None;
             let mc = m.clone();
             thread::spawn(move || { thread::sleep(Duration::from_millis(100)); broadcast_unsol(&mc, 1001, &[]); });
@@ -186,7 +196,7 @@ fn handle_client(mut s: UnixStream, m: Arc<Mutex<Modem>>, stop: Arc<AtomicBool>)
     }
 }
 
-pub fn start_rild(root: &Path, modem_sock: &Path) -> io::Result<RilHandle> {
+pub fn start_rild(root: &Path, modem_sock: &Path, samsung_call_details: bool) -> io::Result<RilHandle> {
     let rild_sock = root.join("dev/socket/rild");
     for p in [&rild_sock, modem_sock] {
         if p.exists() { let _ = fs::remove_file(p); }
@@ -198,7 +208,7 @@ pub fn start_rild(root: &Path, modem_sock: &Path) -> io::Result<RilHandle> {
     let ml = UnixListener::bind(modem_sock)?;
     ml.set_nonblocking(true)?;
     let stop = Arc::new(AtomicBool::new(false));
-    let modem = Arc::new(Mutex::new(Modem { radio_on: true, sms_ref: 0, call: None, conns: Vec::new() }));
+    let modem = Arc::new(Mutex::new(Modem { radio_on: true, samsung_call_details, sms_ref: 0, call: None, conns: Vec::new() }));
 
     let (st1, m1) = (stop.clone(), modem.clone());
     let j1 = thread::spawn(move || {
@@ -221,6 +231,10 @@ pub fn start_rild(root: &Path, modem_sock: &Path) -> io::Result<RilHandle> {
                     match (it.next(), it.next(), it.next()) {
                         (Some("CALL"), Some(num), _) => {
                             m2.lock().unwrap().call = Some(Call { index: 1, state: 4, is_mt: 1, number: num.into() });
+                            broadcast_unsol(&m2, 1001, &[]);
+                        }
+                        (Some("ANSWER"), _, _) => {
+                            if let Some(ref mut c) = m2.lock().unwrap().call { c.state = 0; }
                             broadcast_unsol(&m2, 1001, &[]);
                         }
                         (Some("HANGUP"), _, _) => { m2.lock().unwrap().call = None; broadcast_unsol(&m2, 1001, &[]); }
