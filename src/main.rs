@@ -10,7 +10,8 @@ fn usage() {
            wayclassic doctor                              Check binderfs, overlayfs, qemu-arm/aarch64, Intel iGPU\n  \
            wayclassic import <rom.zip|img> [id]           Import CWM/TWRP/OTA ZIP or sparse/raw image\n  \
            wayclassic list                                List imported firmware images\n  \
-           wayclassic run <id> [--dry-run]                Start container + SDL2 display (Intel iGPU)\n  \
+           wayclassic run <id> [--panel] [-v|--verbose] [--strace] [--dry-run]\n  \
+                                                          Start container + SDL2 display (--panel opens GUI remote, -v/-vv/--strace streams logs & syscalls)\n  \
            wayclassic shell <id> [cmd...]                 Run Android shell/command (auto arm32/arm64)\n  \
            wayclassic app <id> <app.apk> [class|activity] Launch 32-bit/64-bit APK or Dalvik class\n  \
            wayclassic install <id> <app.apk>              Install APK via guest PackageManager\n  \
@@ -43,7 +44,17 @@ fn dispatch(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             for m in imgs { println!("  {:<16} Android {:<5} (API {:<2}) {:<12} {:<10} {}", m.id, m.release, m.api, m.abi, m.binder_mode, m.name); }
             Ok(())
         }
-        "run" if args.len() >= 2 => runtime::run_vm(&args[1], args.iter().any(|a| a == "--dry-run")).map_err(Into::into),
+        "run" if args.len() >= 2 => {
+            let flags = &args[2..];
+            let vv = flags.iter().any(|a| a == "-vv");
+            let opts = runtime::RunOpts {
+                dry_run: flags.iter().any(|a| a == "--dry-run"),
+                panel: flags.iter().any(|a| a == "--panel"),
+                verbose: vv || flags.iter().any(|a| a == "-v" || a == "--verbose"),
+                strace: vv || flags.iter().any(|a| a == "--strace"),
+            };
+            runtime::run_vm(&args[1], opts).map_err(Into::into)
+        }
         "shell" if args.len() >= 2 => {
             let code = runtime::app_runner::run_shell(&args[1], &args[2..])?;
             if code != 0 { process::exit(code); }

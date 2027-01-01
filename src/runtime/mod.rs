@@ -5,6 +5,7 @@ pub mod daemons;
 pub mod elf;
 pub mod fixer;
 pub mod input;
+pub mod logtail;
 pub mod namespace;
 pub mod overlay;
 pub mod profiles;
@@ -39,12 +40,23 @@ fn find_asset(rel: &str) -> PathBuf {
     local
 }
 
-pub fn run_vm(id: &str, dry_run: bool) -> io::Result<()> {
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RunOpts {
+    pub dry_run: bool,
+    pub panel: bool,
+    pub verbose: bool,
+    pub strace: bool,
+}
+
+pub fn run_vm(id: &str, opts: RunOpts) -> io::Result<()> {
     if !namespace::in_pidns() && namespace::pidns_supported() {
         if let Ok(exe) = std::env::current_exe() {
             let mut cmd = Command::new("unshare");
             cmd.args(["-Urmpf", "--mount-proc", "--"]).arg(exe).arg("run").arg(id);
-            if dry_run { cmd.arg("--dry-run"); }
+            if opts.dry_run { cmd.arg("--dry-run"); }
+            if opts.panel { cmd.arg("--panel"); }
+            if opts.verbose { cmd.arg("--verbose"); cmd.env("WC_DEBUG", "1"); }
+            if opts.strace { cmd.arg("--strace"); cmd.env("WC_STRACE", "1"); }
             let st = cmd.env("WAYCLASSIC_IN_PIDNS", "1").status()?;
             if !st.success() {
                 return Err(io::Error::new(io::ErrorKind::Other, format!("container exited with {st}")));
@@ -126,11 +138,15 @@ pub fn run_vm(id: &str, dry_run: bool) -> io::Result<()> {
     };
     let modem_sock = paths.run.join("modem.sock");
     let panel_script = find_asset("display/wayclassic_panel.py");
-    let panel_child: Option<Child> = if display_child.is_some() && panel_script.is_file() {
+    let panel_child: Option<Child> = if opts.panel && display_child.is_some() && panel_script.is_file() {
         match runner::spawn_panel(&panel_script, &input_sock, &modem_sock, &meta.name) {
-            Ok(ch) => { println!("  [+] started wayclassic GUI panel"); Some(ch) }
+            Ok(ch) => { println!("  [+] started wayclassic GUI panel (--panel)"); Some(ch) }
             Err(e) => { eprintln!("  [!] GUI panel unavailable: {e}"); None }
         }
+    } else { None };
+    let log_tail = if opts.verbose || opts.strace {
+        println!("  [+] verbose live stream enabled (logcat + service logs{})", if opts.strace { " + qemu -strace" } else { "" });
+        Some(logtail::start_log_tail(&root, &paths.run, true))
     } else { None };
 
     let all_svcs = load_services(&paths.services_file).unwrap_or_default();
@@ -139,7 +155,7 @@ pub fn run_vm(id: &str, dry_run: bool) -> io::Result<()> {
     let _ev_loop = supervisor::spawn_prop_event_loop(
         prop_rx, all_svcs.clone(), root.clone(), paths.run.clone(), meta.clone(), fb_path.clone(), b32_opt.clone(), children.clone(),
     );
-    if !dry_run {
+    if !opts.dry_run {
         for svc in supervisor::ordered_core_services(&all_svcs) {
             match runner::spawn_guest_service(&root, &paths.run, &meta, &fb_path, b32_opt.as_deref(), &svc) {
                 Ok(ch) => { println!("  [+] started {} (pid {})", svc.name, ch.id()); children.lock().unwrap().push((svc.name.clone(), ch)); }
@@ -150,6 +166,7 @@ pub fn run_vm(id: &str, dry_run: bool) -> io::Result<()> {
         }
     }
     if let Some(ref mut disp) = display_child { let _ = disp.wait(); }
+    if let Some(lt) = log_tail { lt.stop(); }
     if let Some(mut pnl) = panel_child { let _ = pnl.kill(); let _ = pnl.wait(); }
     for (name, mut ch) in std::mem::take(&mut *children.lock().unwrap()) {
         let _ = ch.kill(); let _ = ch.wait(); println!("  [-] stopped {name}");

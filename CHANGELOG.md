@@ -42,6 +42,10 @@ Target: Samsung Galaxy S3 Neo `GT-I9301I`, Android 4.4.2 TouchWiz (`KOT49H.I9301
   - Android 2.3 `/dev/eac` bridge in `guest/wc_binder32.c`: verified live on **HTC Desire (`htc23`)** opening active PipeWire playback stream (`44100Hz 2ch`).
   - **WIP / TODO**: Android 4.4 `guest/audio_wc.c` (`audio.primary.wayclassic.so`) loads in `AudioFlinger` on TouchWiz 4.4.2, but audio playback & voice-call interaction on `tw442` still need debugging (plus power-button screen wake).
 
+- **CLI Flags `--panel`, `-v`/`--verbose`, `--strace`/`-vv` (`src/main.rs`, `src/runtime/{mod.rs,logtail.rs,namespace.rs}`)**:
+  - Companion PySide6 GUI remote panel (`display/wayclassic_panel.py`) is now opt-in via `wayclassic run <id> --panel`.
+  - Added live color-coded terminal debugging stream via `-v` / `--verbose` (tails Android `/dev/log/{main,system,radio}` app launches/crashes/RIL/Audio + service logs + `WC_DEBUG=1`) and full QEMU syscall tracing via `--strace` or `-vv`.
+
 ### Next Up (`v0.2.2`)
 - Host audio output (PipeWire/SDL2) including `PowerOn.ogg` boot sound and UI/ringtone audio.
 - Native host-side HWC compositing for 60 FPS animations.

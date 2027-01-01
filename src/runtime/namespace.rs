@@ -71,6 +71,7 @@ pub fn build_chroot_command(
     if in_pidns() {
         let mut cmd = Command::new("chroot");
         cmd.env_clear().arg(root).arg(format!("/usr/bin/{qemu_bin}")).arg("-0").arg(prog);
+        if std::env::var("WC_STRACE").is_ok() { cmd.arg("-strace"); }
         for (k, v) in envs {
             if v.contains(',') { cmd.env(k, v); } else { cmd.arg("-E").arg(format!("{k}={v}")); }
         }
