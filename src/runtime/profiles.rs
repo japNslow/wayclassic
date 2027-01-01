@@ -45,9 +45,12 @@ pub fn apply_profile_props(family: RomFamily, api: u32, props: &mut BTreeMap<Str
 pub fn profile_park_apks(family: RomFamily) -> &'static [&'static str] {
     match family {
         RomFamily::TouchWiz => &[
-            "GmsCore.apk", "S-Voice_Android_phone.apk", "SetupWizard.apk",
+            "GmsCore.apk", "GoogleServicesFramework.apk", "GooglePartnerSetup.apk", "Velvet.apk",
+            "S-Voice_Android_phone.apk", "SetupWizard.apk",
             "SecSetupWizard2013.apk", "SecSetupWizard2013.odex",
             "FmmDM.apk", "FmmDM.odex", "FmmDS.apk", "FmmDS.odex",
+            "com.qualcomm.location.apk", "com.qualcomm.location.odex",
+            "AccuweatherPhone2013.apk", "AccuweatherPhone2013.odex",
         ],
         RomFamily::Miui => &["Provision.apk", "SetupWizard.apk"],
         RomFamily::Generic => &["SetupWizard.apk"],

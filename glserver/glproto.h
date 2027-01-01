@@ -18,6 +18,7 @@ enum {
     OP_EGL_MAKE_CURRENT = 6,
     OP_EGL_SWAP_READ = 7,
     OP_EGL_RESIZE_SURF = 8,
+    OP_EGL_SWAP_FD = 9,
 
     OP_GL_VIEWPORT = 16,
     OP_GL_SCISSOR = 17,

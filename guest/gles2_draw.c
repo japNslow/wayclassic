@@ -99,17 +99,31 @@ GL_API void glDrawArrays(GLenum mode, GLint first, GLsizei count) {
     if (count > 0) upload_client_attrs((size_t)(first + count));
     uint32_t a[3] = {mode, (uint32_t)first, (uint32_t)count}; wc_gl_emit(OP_GL_DRAW_ARRAYS, a, 12);
 }
+extern const uint8_t *wc_ibo_get(GLuint id, size_t *out_sz);
+
 GL_API void glDrawElements(GLenum mode, GLsizei count, GLenum typ, const void *indices) {
     wc_gl_tls_t *t = wc_gl_get_tls();
     int is_cli = (t->cur_ibo == 0 && indices != NULL);
     size_t isz = type_sz(typ), ibytes = (is_cli && count > 0) ? (size_t)count * isz : 0;
-    if (is_cli && count > 0) {
-        size_t mv = 0;
-        for (GLsizei i = 0; i < count; i++) {
-            size_t v = (isz == 1) ? ((const uint8_t *)indices)[i] : ((isz == 2) ? ((const uint16_t *)indices)[i] : ((const uint32_t *)indices)[i]);
-            if (v + 1 > mv) mv = v + 1;
+    int has_cli_attr = 0;
+    for (int i = 0; i < 16; i++) if (g_attrs[i].enabled && g_attrs[i].is_client) { has_cli_attr = 1; break; }
+    if (has_cli_attr && count > 0) {
+        const uint8_t *ip = NULL; size_t nidx = (size_t)count;
+        if (is_cli) {
+            ip = (const uint8_t *)indices;
+        } else if (t->cur_ibo != 0) {
+            size_t ssz = 0, off = (size_t)(uintptr_t)indices;
+            const uint8_t *sh = wc_ibo_get(t->cur_ibo, &ssz);
+            if (sh && off < ssz) { ip = sh + off; size_t max_i = (ssz - off) / isz; if (nidx > max_i) nidx = max_i; }
         }
-        upload_client_attrs(mv);
+        if (ip) {
+            size_t mv = 0;
+            for (size_t i = 0; i < nidx; i++) {
+                size_t v = (isz == 1) ? ip[i] : ((isz == 2) ? ((const uint16_t *)ip)[i] : ((const uint32_t *)ip)[i]);
+                if (v + 1 > mv) mv = v + 1;
+            }
+            upload_client_attrs(mv);
+        }
     }
     uint8_t *b = (uint8_t *)malloc(20 + ibytes); if (!b) return;
     uint32_t hdr[5] = {mode, (uint32_t)count, typ, (uint32_t)is_cli, is_cli ? 0u : (uint32_t)(uintptr_t)indices};

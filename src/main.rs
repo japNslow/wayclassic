@@ -14,6 +14,8 @@ fn usage() {
            wayclassic shell <id> [cmd...]                 Run Android shell/command (auto arm32/arm64)\n  \
            wayclassic app <id> <app.apk> [class|activity] Launch 32-bit/64-bit APK or Dalvik class\n  \
            wayclassic install <id> <app.apk>              Install APK via guest PackageManager\n  \
+           wayclassic call <id> <number>                  Trigger an incoming phone call on virtual SIM\n  \
+           wayclassic sms <id> <from> <text>              Deliver an incoming SMS (UTF-8 / Cyrillic) to virtual SIM\n  \
            wayclassic snapshot <id> <name>                Save an overlayfs /data snapshot\n  \
            wayclassic restore <id> <name>                 Restore a saved snapshot\n  \
            wayclassic delete <id>                         Remove an imported image\n  \
@@ -53,6 +55,21 @@ fn dispatch(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         "install" if args.len() >= 3 => runtime::install_apk(&args[1], Path::new(&args[2])).map_err(Into::into),
+        "call" if args.len() >= 3 => {
+            let sock = store::ImagePaths::for_id(&args[1]).run.join("modem.sock");
+            runtime::rild::send_modem_cmd(&sock, &format!("CALL {}", args[2]))?;
+            println!("Incoming call from {} triggered.", args[2]); Ok(())
+        }
+        "hangup" if args.len() >= 2 => {
+            let sock = store::ImagePaths::for_id(&args[1]).run.join("modem.sock");
+            runtime::rild::send_modem_cmd(&sock, "HANGUP")?; Ok(())
+        }
+        "sms" if args.len() >= 4 => {
+            let sock = store::ImagePaths::for_id(&args[1]).run.join("modem.sock");
+            let text = args[3..].join(" ");
+            runtime::rild::send_modem_cmd(&sock, &format!("SMS {} {}", args[2], text))?;
+            println!("Incoming SMS from {} delivered.", args[2]); Ok(())
+        }
         "snapshot" if args.len() >= 3 => {
             let p = runtime::overlay::create_snapshot(&store::ImagePaths::for_id(&args[1]), &args[2])?;
             println!("Snapshot saved: {}", p.display()); Ok(())

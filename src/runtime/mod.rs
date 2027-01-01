@@ -10,6 +10,9 @@ pub mod overlay;
 pub mod profiles;
 pub mod prop_area;
 pub mod prop_service;
+pub mod ril_pdu;
+pub mod ril_sim;
+pub mod rild;
 pub mod runner;
 pub mod supervisor;
 
@@ -67,7 +70,8 @@ pub fn run_vm(id: &str, dry_run: bool) -> io::Result<()> {
     let (prop_tx, prop_rx) = mpsc::channel();
     let prop_srv = prop_service::start_prop_service(&root, meta.api, props, prop_tx)?;
     let daemon_stubs = daemons::start_daemon_stubs(&root);
-    println!("  [+] started /dev/socket/{{property_service,netd,vold}} + /dev/__properties__ (api={})", meta.api);
+    let ril_srv = rild::start_rild(&root, &paths.run.join("modem.sock")).ok();
+    println!("  [+] started /dev/socket/{{property_service,netd,vold,rild}} + /dev/__properties__ (api={})", meta.api);
 
     let binder_dir = root.join("dev/binderfs");
     let mut b32_handle = None;
@@ -133,6 +137,7 @@ pub fn run_vm(id: &str, dry_run: bool) -> io::Result<()> {
     }
     prop_srv.stop();
     daemon_stubs.stop();
+    if let Some(r) = ril_srv { r.stop(); }
     if let Some(mut bd) = binderd_child { let _ = bd.kill(); let _ = bd.wait(); }
     if let Some(mut gl) = gl_child { let _ = gl.kill(); let _ = gl.wait(); }
     if let Some(h) = input_srv { h.stop(); }

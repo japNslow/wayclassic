@@ -7,6 +7,24 @@
 
 #define GL_API __attribute__((visibility("default")))
 
+#define MAX_IBOS 32
+typedef struct { GLuint id; uint8_t *data; size_t sz; } wc_ibo_t;
+static __thread wc_ibo_t g_ibos[MAX_IBOS];
+
+static wc_ibo_t *ibo_slot(GLuint id, int create) {
+    if (!id) return NULL;
+    for (int i = 0; i < MAX_IBOS; i++) if (g_ibos[i].id == id) return &g_ibos[i];
+    if (!create) return NULL;
+    for (int i = 0; i < MAX_IBOS; i++) if (g_ibos[i].id == 0) { g_ibos[i].id = id; return &g_ibos[i]; }
+    return NULL;
+}
+const uint8_t *wc_ibo_get(GLuint id, size_t *out_sz) {
+    wc_ibo_t *s = ibo_slot(id, 0);
+    if (!s || !s->data) return NULL;
+    if (out_sz) *out_sz = s->sz;
+    return s->data;
+}
+
 static size_t tex_bytes(GLsizei w, GLsizei h, GLenum fmt, GLenum typ, uint32_t align) {
     if (w <= 0 || h <= 0) return 0;
     size_t bpp = 4;
@@ -28,7 +46,13 @@ static void del_ids(uint32_t k, GLsizei n, const GLuint *ids) {
     memcpy(b, &k, 4); memcpy(b + 4, ids, (size_t)n * 4); wc_gl_emit(OP_GL_DEL_IDS, b, (uint32_t)(4 + n * 4)); free(b);
 }
 GL_API void glGenBuffers(GLsizei n, GLuint *ids) { gen_ids(1, n, ids); }
-GL_API void glDeleteBuffers(GLsizei n, const GLuint *ids) { del_ids(1, n, ids); }
+GL_API void glDeleteBuffers(GLsizei n, const GLuint *ids) {
+    for (GLsizei i = 0; ids && i < n; i++) {
+        wc_ibo_t *s = ibo_slot(ids[i], 0);
+        if (s) { free(s->data); s->data = NULL; s->sz = 0; s->id = 0; }
+    }
+    del_ids(1, n, ids);
+}
 GL_API void glGenTextures(GLsizei n, GLuint *ids) { gen_ids(2, n, ids); }
 GL_API void glDeleteTextures(GLsizei n, const GLuint *ids) { del_ids(2, n, ids); }
 GL_API void glGenFramebuffers(GLsizei n, GLuint *ids) { gen_ids(3, n, ids); }
@@ -47,6 +71,13 @@ GL_API void glBindFramebuffer(GLenum t, GLuint id) { uint32_t a[3] = {3, t, id};
 GL_API void glBindRenderbuffer(GLenum t, GLuint id) { uint32_t a[3] = {4, t, id}; wc_gl_emit(OP_GL_BIND_OBJ, a, 12); }
 
 GL_API void glBufferData(GLenum t, GLsizeiptr sz, const void *d, GLenum u) {
+    if (t == GL_ELEMENT_ARRAY_BUFFER && sz > 0) {
+        wc_ibo_t *s = ibo_slot(wc_gl_get_tls()->cur_ibo, 1);
+        if (s) {
+            uint8_t *nb = (uint8_t *)realloc(s->data, (size_t)sz);
+            if (nb) { s->data = nb; s->sz = (size_t)sz; if (d) memcpy(nb, d, (size_t)sz); else memset(nb, 0, (size_t)sz); }
+        }
+    }
     size_t pl = (d && sz > 0) ? (size_t)sz : 0;
     uint8_t *b = (uint8_t *)malloc(16 + pl); if (!b) return;
     uint32_t hdr[4] = {t, (uint32_t)sz, u, d ? 1u : 0u};
@@ -55,6 +86,10 @@ GL_API void glBufferData(GLenum t, GLsizeiptr sz, const void *d, GLenum u) {
 }
 GL_API void glBufferSubData(GLenum t, GLintptr off, GLsizeiptr sz, const void *d) {
     if (!d || sz <= 0) return;
+    if (t == GL_ELEMENT_ARRAY_BUFFER && off >= 0) {
+        wc_ibo_t *s = ibo_slot(wc_gl_get_tls()->cur_ibo, 0);
+        if (s && s->data && (size_t)off + (size_t)sz <= s->sz) memcpy(s->data + off, d, (size_t)sz);
+    }
     uint8_t *b = (uint8_t *)malloc(8 + (size_t)sz); if (!b) return;
     uint32_t hdr[2] = {t, (uint32_t)off}; memcpy(b, hdr, 8); memcpy(b + 8, d, (size_t)sz);
     wc_gl_emit(OP_GL_BUFFER_SUBDATA, b, (uint32_t)(8 + sz)); free(b);

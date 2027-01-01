@@ -19,12 +19,17 @@ Target: Samsung Galaxy S3 Neo `GT-I9301I`, Android 4.4.2 TouchWiz (`KOT49H.I9301
 - **Full Android 4.4.2 System Stack & Live TouchWiz Desktop**:
   - `guest/wc_healthd.c` sends the 17-field Samsung `BatteryProperties` Parcel callback (`100%` charging in live status bar).
   - `mediaserver` (`audio.primary.default.so`), `keystore` (`keystore.default.so`), `drmserver`, `installd`, `SystemUI` (`PhoneStatusBar` + clock + battery), and **TouchWiz Easy Home Desktop** (Clock, Weather, Calendar widgets, Camera/Gallery/Internet/Phone/Contacts/Messages icons) run live with interactive mouse/touch input.
-- **Modular ROM Profiles (`src/runtime/profiles.rs`) & Initial OpenGL ES 2.0 Bridge (`wayclassic-gl`, WIP)**:
-  - Separated OS-family quirks (`TouchWiz`, `Miui`, `Generic`) out of the core runtime.
-  - Added host Mesa Intel Iris Xe surfaceless GLES 2.0 server (`glserver/wayclassic_gl.c`) + ARM32/ARM64 guest `libEGL_wayclassic.so`, `libGLESv1_CM_wayclassic.so`, `libGLESv2_wayclassic.so` (`ANativeWindow` `0x5f776e64` swap + dynamic FBO resize).
-  - Verified live: `SurfaceFlinger` / `HWUI` load `wayclassic-gl` on `Mesa Intel(R) Iris(R) Xe Graphics`, `SecLauncher3` (`ShadowGen`) no longer crashes on `eglConfig`, and `HWUI` renders initial RGBA UI textures (StatusBar icons).
+- **Full Hardware-Accelerated OpenGL ES 2.0 Bridge (`wayclassic-gl`) & Modular ROM Profiles (`src/runtime/profiles.rs`)**:
+  - Separated OS-family quirks (`TouchWiz`, `Miui`, `Generic`) out of the core runtime and parked busy Qualcomm `liblocationservice.so` (`log/main` dropped 78x from 25.4 MB to ~400 KB).
+  - Host Mesa Intel Iris Xe surfaceless GLES 2.0 server (`glserver/wayclassic_gl.c`) + ARM32/ARM64 guest `libEGL_wayclassic.so`, `libGLESv1_CM_wayclassic.so`, `libGLESv2_wayclassic.so` with zero-copy `SCM_RIGHTS` `OP_EGL_SWAP_FD`, shadow IBO client vertex array upload, texture binding restore in `surf_create()`, and fast 32-bit `hwcomposer` blending.
+  - Raised Binder max threads from 4 to Android's native 15 (`guest/wc_binder32.c`), eliminating `ActivityManager` `ContentProvider` Binder-pool deadlocks, and virtualized `stat`/`lstat`/`fstat` UIDs in `guest/wc_shim.c` (fixing MultiDex apps).
+  - Verified live with **zero crashes**: full regular **TouchWiz Home (`SecLauncher3`)**, App Drawer, **Settings → About device**, Samsung Keyboard, and crisp glyph rendering.
+- **Virtual Cellular SIM, Voice Calls & Cyrillic SMS (`src/runtime/rild.rs`, `ril_sim.rs`, `ril_pdu.rs`)**:
+  - Universal `/dev/socket/rild` Android RIL v9 emulator (`WayClassic` carrier, `USIM READY`, `HSPA+` data `H` icon + signal bars, `I9301IXXUANF5-WC` baseband).
+  - Live outgoing/incoming voice calls (auto-ring/answer timer + hangup) and two-way GSM 03.40 SMS (UCS-2 Cyrillic + GSM 7-bit + automatic echo replies).
+  - Added CLI triggers: `wayclassic call <id> <number>`, `wayclassic hangup <id>`, and `wayclassic sms <id> <from> <text>`.
 
-### WIP / Not Finished Yet
-- **OpenGL ES 2.0 `HWUI` rendering & performance**: font glyph textures (`GL_ALPHA` atlas) and `SecLauncher3` foreground content still render incomplete/white; `eglSwapBuffers` `glReadPixels` path needs optimization (shared `memfd` / dirty-rect or DMA-BUF).
-- **Qualcomm `libloc_eng.so` CPU loop**: `loc_api_server_proc` still spins ~40% CPU in `system_server` (opens `gpsone_loc_api_q` outside standard `open()` interposition).
-- **Audio output**: host PipeWire/SDL2 audio playback (including `PowerOn.ogg` boot sound and UI click sounds) not wired yet.
+### Next Up (`v0.2.2`)
+- Host audio output (PipeWire/SDL2) including `PowerOn.ogg` boot sound and UI/ringtone audio.
+- Native host-side HWC compositing for 60 FPS animations.
+- Additional ROM testing (Android 5–7 & Redmi 9A / MIUI 12.5 HIDL).

@@ -102,6 +102,32 @@ int lchown(const char *p, uid_t u, gid_t g) { (void)p; (void)u; (void)g; return 
 int fchownat(int dirfd, const char *p, uid_t u, gid_t g, int fl) { (void)dirfd; (void)p; (void)u; (void)g; (void)fl; return 0; }
 int capset(void *hdr, const void *data) { (void)hdr; (void)data; return 0; }
 
+static void wc_fix_stat(const char *p, struct stat *st) {
+    if (!st || g_uid < 10000 || st->st_uid != 0) return;
+    if (!p || strncmp(p, "/data/", 6) == 0) { st->st_uid = g_uid; st->st_gid = g_gid; }
+}
+int stat(const char *p, struct stat *st) {
+    static int (*real_fn)(const char *, struct stat *) = NULL;
+    if (!real_fn) real_fn = dlsym(RTLD_NEXT, "stat");
+    int r = real_fn ? real_fn(p, st) : -1;
+    if (r == 0) wc_fix_stat(p, st);
+    return r;
+}
+int lstat(const char *p, struct stat *st) {
+    static int (*real_fn)(const char *, struct stat *) = NULL;
+    if (!real_fn) real_fn = dlsym(RTLD_NEXT, "lstat");
+    int r = real_fn ? real_fn(p, st) : -1;
+    if (r == 0) wc_fix_stat(p, st);
+    return r;
+}
+int fstat(int fd, struct stat *st) {
+    static int (*real_fn)(int, struct stat *) = NULL;
+    if (!real_fn) real_fn = dlsym(RTLD_NEXT, "fstat");
+    int r = real_fn ? real_fn(fd, st) : -1;
+    if (r == 0) wc_fix_stat(NULL, st);
+    return r;
+}
+
 __attribute__((constructor)) static void wc_init_socket(void) {
     const char *name = getenv("WC_SOCKET_NAME");
     if (!name || !name[0]) return;

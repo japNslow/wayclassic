@@ -75,24 +75,25 @@ static void hwc_blit_layer(uint8_t *dst, uint32_t dw, uint32_t dh, const hwc_lay
             if (oy < 0 || oy >= (int)wh->height) continue;
             const uint8_t *srow = src + ((size_t)oy * wh->stride + (size_t)ox) * 4;
             uint8_t *drow = dst + ((size_t)y * dw + (size_t)x0) * 4;
+            const uint32_t *s32 = (const uint32_t *)srow;
+            uint32_t *d32 = (uint32_t *)drow;
             if (!blend || wh->format == 2) { memcpy(drow, srow, copy_w * 4); continue; }
             for (size_t i = 0; i < copy_w; i++) {
-                const uint8_t *sp = srow + i * 4;
-                uint8_t a = sp[3];
+                uint32_t px = s32[i];
+                uint32_t a = px >> 24;
                 if (a == 0) continue;
-                uint8_t *dp = drow + i * 4;
-                if (a == 255) { memcpy(dp, sp, 4); continue; }
-                uint32_t ia = 256u - a;
+                if (a == 255) { d32[i] = px; continue; }
+                uint32_t dp = d32[i], ia = 256u - a;
+                uint32_t sr = px & 255u, sg = (px >> 8) & 255u, sb = (px >> 16) & 255u;
+                uint32_t dr = dp & 255u, dg = (dp >> 8) & 255u, db = (dp >> 16) & 255u;
+                uint32_t r, g, b;
                 if (l->blending == 0x0105) {
-                    dp[0] = (uint8_t)(sp[0] + ((dp[0] * ia) >> 8));
-                    dp[1] = (uint8_t)(sp[1] + ((dp[1] * ia) >> 8));
-                    dp[2] = (uint8_t)(sp[2] + ((dp[2] * ia) >> 8));
+                    r = sr + ((dr * ia) >> 8); g = sg + ((dg * ia) >> 8); b = sb + ((db * ia) >> 8);
+                    if (r > 255) r = 255; if (g > 255) g = 255; if (b > 255) b = 255;
                 } else {
-                    dp[0] = (uint8_t)((sp[0] * a + dp[0] * ia) >> 8);
-                    dp[1] = (uint8_t)((sp[1] * a + dp[1] * ia) >> 8);
-                    dp[2] = (uint8_t)((sp[2] * a + dp[2] * ia) >> 8);
+                    r = (sr * a + dr * ia) >> 8; g = (sg * a + dg * ia) >> 8; b = (sb * a + db * ia) >> 8;
                 }
-                dp[3] = 255;
+                d32[i] = r | (g << 8) | (b << 16) | 0xFF000000u;
             }
         }
         return;
@@ -175,7 +176,17 @@ static int hwc_set(hwc_composer_device_1_t *d, size_t n, hwc_display_contents_1_
                 if (nb) { g_backbuf = nb; g_backbuf_sz = fb_sz; }
             }
             uint8_t *target = g_backbuf ? g_backbuf : pix;
-            memset(target, 0, fb_sz);
+            int need_clear = 1;
+            for (size_t i = 0; i < dc->numHwLayers; i++) {
+                hwc_layer_1_t *l = &dc->hwLayers[i];
+                if (l->compositionType == 1 && !(l->flags & 1) && l->handle) {
+                    if (l->displayFrame.left <= 0 && l->displayFrame.top <= 0 &&
+                        l->displayFrame.right >= (int)hdr->width && l->displayFrame.bottom >= (int)hdr->height &&
+                        l->blending != 0x0105 && l->blending != 0x0405) need_clear = 0;
+                    break;
+                }
+            }
+            if (need_clear) memset(target, 0, fb_sz);
             for (size_t i = 0; i < dc->numHwLayers; i++) {
                 hwc_layer_1_t *l = &dc->hwLayers[i];
                 if (l->acquireFenceFd >= 0) { close(l->acquireFenceFd); l->acquireFenceFd = -1; }

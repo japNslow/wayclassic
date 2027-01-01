@@ -57,3 +57,30 @@ fn test_supervisor_order_and_namespace_stubs() {
     assert!(root.join("dev/wc_run").is_dir() && root.join("dev/urandom").is_file() && root.join("usr/lib").is_dir());
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn test_ril_pdu_and_virtual_sim() {
+    use std::io::Read;
+    use wayclassic::runtime::{ril_pdu, rild};
+    let pdu = ril_pdu::encode_deliver_pdu("+79991234567", "Привет!");
+    assert!(pdu.starts_with("00040B91"));
+    // Sample GSM 7-bit SMS-SUBMIT to +79991234567 with text "Hi"
+    let decoded = ril_pdu::decode_submit_pdu("0001000B919799214365F7000002C834").unwrap();
+    assert_eq!(decoded.0, "+79991234567");
+    assert_eq!(decoded.1, "Hi");
+
+    let root = tmp_dir("ril");
+    let msock = root.join("modem.sock");
+    let srv = rild::start_rild(&root, &msock).unwrap();
+    let mut s = UnixStream::connect(root.join("dev/socket/rild")).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    // Drain initial unsolicited frame (RIL_UNSOL_RIL_CONNECTED = 1034)
+    let mut lenb = [0u8; 4];
+    s.read_exact(&mut lenb).unwrap();
+    let mut buf = vec![0u8; u32::from_be_bytes(lenb) as usize];
+    s.read_exact(&mut buf).unwrap();
+    assert_eq!(i32::from_le_bytes(buf[0..4].try_into().unwrap()), 1);
+    assert_eq!(i32::from_le_bytes(buf[4..8].try_into().unwrap()), 1034);
+    srv.stop();
+    let _ = fs::remove_dir_all(&root);
+}

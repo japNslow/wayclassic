@@ -59,20 +59,11 @@ static int wc_anw_swap(void *win, uint32_t surf_id, uint32_t *pw, uint32_t *ph) 
     if (fence >= 0) close(fence);
     uint32_t w = *pw, h = *ph;
     const wc_gb_t *gb = (const wc_gb_t *)buf->handle;
-    size_t sz = (size_t)w * h * 4;
-    uint8_t *tmp = (uint8_t *)malloc(sz);
-    uint32_t got = 0;
-    if (tmp && wc_gl_call(OP_EGL_SWAP_READ, &surf_id, 4, tmp, (uint32_t)sz, &got) == 0 && gb && gb->magic == WC_GB_MAGIC) {
-        uint8_t *dst = (uint8_t *)mmap(NULL, gb->size, PROT_READ | PROT_WRITE, MAP_SHARED, gb->fd, 0);
-        if (dst != MAP_FAILED) {
-            uint32_t ch = h < gb->h ? h : gb->h, cw = w < gb->w ? w : gb->w;
-            for (uint32_t y = 0; y < ch; y++) {
-                memcpy(dst + (size_t)y * gb->stride * 4, tmp + (size_t)(h - 1 - y) * w * 4, cw * 4);
-            }
-            munmap(dst, gb->size);
-        }
+    if (gb && gb->magic == WC_GB_MAGIC && gb->fd >= 0) {
+        uint32_t req[5] = { surf_id, gb->w, gb->h, gb->stride, gb->size };
+        int32_t ok = 0;
+        wc_gl_call_fd(OP_EGL_SWAP_FD, req, sizeof(req), gb->fd, &ok, 4);
     }
-    free(tmp);
     if (buf->width > 0 && buf->height > 0 && ((uint32_t)buf->width != w || (uint32_t)buf->height != h)) {
         *pw = (uint32_t)buf->width; *ph = (uint32_t)buf->height;
         uint32_t rreq[3] = { surf_id, *pw, *ph };

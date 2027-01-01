@@ -401,9 +401,9 @@ static int raw_open(const char *path, int flags, mode_t mode) {
 
 static int handle_open(const char *path, int flags, mode_t mode) {
     if (path && strstr(path, "gpsone_loc_api_q")) {
-        static int g_gps_p[2] = { -1, -1 };
-        if (g_gps_p[0] < 0 && pipe(g_gps_p) < 0) { errno = ENOENT; return -1; }
-        return dup(g_gps_p[0]);
+        sleep(30);
+        errno = ENOENT;
+        return -1;
     }
     if (path && strcmp(path, "/proc/self/task") == 0) path = "/dev/wc_task";
     if (path && strncmp(path, "/dev/log/", 9) == 0) flags |= O_APPEND;
@@ -475,7 +475,7 @@ int ioctl(int fd, int req, ...) {
         if (ureq == BINDER_VERSION && arg) { *(int32_t *)arg = 7; return 0; }
         if (ureq == BINDER_WRITE_READ32 && arg) return b_write_read(fd, (bwr32_t *)arg);
         if (ureq == BINDER_SET_CONTEXT_MGR) { uint32_t c = BC_AEMU_CTX_MGR; b_send_bcs(b_thread_sock(fd), &c, 4, 0); return 0; }
-        if (ureq == BINDER_SET_MAX_THREADS && arg) { uint32_t mt = *(uint32_t *)arg; if (mt > 4) mt = 4; uint32_t m[2] = { BC_AEMU_MAX_TH, mt }; b_send_bcs(b_thread_sock(fd), m, 8, 0); return 0; }
+        if (ureq == BINDER_SET_MAX_THREADS && arg) { uint32_t mt = *(uint32_t *)arg; if (mt > 15) mt = 15; uint32_t m[2] = { BC_AEMU_MAX_TH, mt }; b_send_bcs(b_thread_sock(fd), m, 8, 0); return 0; }
         if (ureq == BINDER_THREAD_EXIT) return 0;
         return 0;
     }

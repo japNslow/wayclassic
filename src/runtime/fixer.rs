@@ -99,6 +99,14 @@ fn park_vendor_hals(root: &Path) -> io::Result<()> {
             }
         }
     }
+    for rel in ["system/vendor/lib/liblocationservice.so", "vendor/lib/liblocationservice.so"] {
+        let p = root.join(rel);
+        if p.exists() {
+            let dst = parked.join(rel.replace('/', "#"));
+            if !dst.exists() { if fs::rename(&p, &dst).is_err() { let _ = fs::copy(&p, &dst); let _ = fs::remove_file(&p); } }
+            else { let _ = fs::remove_file(&p); }
+        }
+    }
     Ok(())
 }
 

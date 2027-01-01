@@ -83,3 +83,26 @@ static int wc_gl_call(uint16_t op, const void *req, uint32_t rlen, void *rep, ui
     if (got) *got = take;
     return 0;
 }
+static int wc_gl_call_fd(uint16_t op, const void *req, uint32_t rlen, int send_fd, void *rep, uint32_t max_rep) {
+    wc_gl_tls_t *t = wc_gl_get_tls();
+    wc_gl_flush(t);
+    if (wc_gl_conn(t) < 0) return -1;
+    wc_gl_hdr_t h = { op, 0, rlen };
+    struct iovec iov[2] = { { &h, sizeof(h) }, { (void *)req, rlen } };
+    char cbuf[CMSG_SPACE(sizeof(int))];
+    memset(cbuf, 0, sizeof(cbuf));
+    struct msghdr mh; memset(&mh, 0, sizeof(mh));
+    mh.msg_iov = iov; mh.msg_iovlen = rlen ? 2 : 1;
+    if (send_fd >= 0) {
+        mh.msg_control = cbuf; mh.msg_controllen = sizeof(cbuf);
+        struct cmsghdr *cm = CMSG_FIRSTHDR(&mh);
+        cm->cmsg_level = SOL_SOCKET; cm->cmsg_type = SCM_RIGHTS; cm->cmsg_len = CMSG_LEN(sizeof(int));
+        memcpy(CMSG_DATA(cm), &send_fd, sizeof(int));
+    }
+    if (sendmsg(t->fd, &mh, MSG_NOSIGNAL) <= 0) { close(t->fd); t->fd = -1; return -1; }
+    wc_gl_hdr_t rh;
+    if (wc_gl_rd(t->fd, &rh, sizeof(rh)) < 0) { close(t->fd); t->fd = -1; return -1; }
+    uint32_t take = rh.len < max_rep ? rh.len : max_rep;
+    if (take && wc_gl_rd(t->fd, rep, take) < 0) return -1;
+    return 0;
+}

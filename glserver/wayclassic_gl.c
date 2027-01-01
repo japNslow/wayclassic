@@ -18,11 +18,14 @@ static void *client_thread(void *arg) {
     size_t cap = 65536;
     uint8_t *buf = (uint8_t *)malloc(cap);
     wc_gl_hdr_t h;
-    while (rd_all(c->fd, &h, sizeof(h)) == 0) {
-        if (h.len > 64 * 1024 * 1024) break;
-        if (h.len > cap) { uint8_t *nb = (uint8_t *)realloc(buf, h.len); if (!nb) break; buf = nb; cap = h.len; }
-        if (h.len && rd_all(c->fd, buf, h.len) < 0) break;
-        int rc = (h.op < 16) ? handle_egl_op(c, h.op, buf, h.len) : 1;
+    int rx_fd = -1;
+    while (rd_hdr_fd(c->fd, &h, &rx_fd) == 0) {
+        if (h.len > 64 * 1024 * 1024) { if (rx_fd >= 0) close(rx_fd); break; }
+        if (h.len > cap) { uint8_t *nb = (uint8_t *)realloc(buf, h.len); if (!nb) { if (rx_fd >= 0) close(rx_fd); break; } buf = nb; cap = h.len; }
+        if (h.len && rd_all(c->fd, buf, h.len) < 0) { if (rx_fd >= 0) close(rx_fd); break; }
+        int rc = (h.op < 16) ? handle_egl_op(c, h.op, buf, h.len, rx_fd) : 1;
+        if (h.op >= 16 && rx_fd >= 0) close(rx_fd);
+        rx_fd = -1;
         if (rc == 1) rc = handle_gl_shaders(c, h.op, buf, h.len);
         if (rc == 1) rc = handle_gl_objs(c, h.op, buf, h.len);
         if (rc == 1) rc = handle_gl_state(c, h.op, buf, h.len);
@@ -38,7 +41,7 @@ static void *client_thread(void *arg) {
         }
         eglTerminate(c->dpy);
     }
-    free(buf); close(c->fd); free(c);
+    free(c->swap_buf); free(buf); close(c->fd); free(c);
     return NULL;
 }
 

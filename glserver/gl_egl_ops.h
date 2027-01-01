@@ -31,7 +31,7 @@ static void surf_destroy(gl_client_t *c, uint32_t id) {
     memset(s, 0, sizeof(*s));
 }
 
-static int handle_egl_op(gl_client_t *c, uint16_t op, const uint8_t *p, uint32_t len) {
+static int handle_egl_op(gl_client_t *c, uint16_t op, const uint8_t *p, uint32_t len, int rx_fd) {
     if (op == OP_EGL_INIT) return send_i32(c->fd, op, egl_init_client(c) == 0 ? 1 : 0);
     if (op == OP_EGL_CREATE_CTX) return send_i32(c->fd, op, egl_init_client(c) == 0 ? 1 : 0);
     if (op == OP_EGL_DESTROY_CTX) return 0;
@@ -69,6 +69,41 @@ static int handle_egl_op(gl_client_t *c, uint16_t op, const uint8_t *p, uint32_t
         if (s) glViewport(0, 0, (GLsizei)s->w, (GLsizei)s->h);
         return send_i32(c->fd, op, 1);
     }
+    if (op == OP_EGL_SWAP_FD && len >= 20) {
+        uint32_t id, gbw, gbh, gbst, gbsz;
+        memcpy(&id, p, 4); memcpy(&gbw, p + 4, 4); memcpy(&gbh, p + 8, 4); memcpy(&gbst, p + 12, 4); memcpy(&gbsz, p + 16, 4);
+        gl_surf_t *s = find_surf(c, id);
+        int32_t ok = 0;
+        if (s && rx_fd >= 0 && gbsz > 0) {
+            size_t sz = (size_t)s->w * s->h * 4;
+            if (sz > c->swap_cap) {
+                uint8_t *nb = (uint8_t *)realloc(c->swap_buf, sz);
+                if (nb) { c->swap_buf = nb; c->swap_cap = sz; }
+            }
+            uint8_t *dst = (uint8_t *)mmap(NULL, gbsz, PROT_READ | PROT_WRITE, MAP_SHARED, rx_fd, 0);
+            if (c->swap_buf && c->swap_cap >= sz && dst != MAP_FAILED) {
+                GLint prev_fb = 0, prev_pa = 4;
+                glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fb);
+                glGetIntegerv(GL_PACK_ALIGNMENT, &prev_pa);
+                glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
+                glPixelStorei(GL_PACK_ALIGNMENT, 4);
+                glReadPixels(0, 0, (GLsizei)s->w, (GLsizei)s->h, GL_RGBA, GL_UNSIGNED_BYTE, c->swap_buf);
+                glPixelStorei(GL_PACK_ALIGNMENT, prev_pa);
+                glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fb);
+                uint32_t ch = s->h < gbh ? s->h : gbh, cw = s->w < gbw ? s->w : gbw;
+                for (uint32_t y = 0; y < ch; y++) {
+                    memcpy(dst + (size_t)y * gbst * 4, c->swap_buf + (size_t)(s->h - 1 - y) * s->w * 4, cw * 4);
+                }
+                munmap(dst, gbsz);
+                ok = 1;
+            } else if (dst != MAP_FAILED) {
+                munmap(dst, gbsz);
+            }
+        }
+        if (rx_fd >= 0) close(rx_fd);
+        return send_i32(c->fd, op, ok);
+    }
+    if (rx_fd >= 0) close(rx_fd);
     if (op == OP_EGL_SWAP_READ && len >= 4) {
         uint32_t id; memcpy(&id, p, 4);
         gl_surf_t *s = find_surf(c, id);
