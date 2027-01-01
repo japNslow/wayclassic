@@ -1,8 +1,24 @@
 # wayclassic
 
+**[🇬🇧 English](README.md) · [🇷🇺 Русский](README.ru.md)**
+
 **Waydroid-inspired Linux container runner for classic ARM Android firmwares (2.3–11).**
 
-Run classic Android ROMs — TouchWiz, HTC Sense, MIUI, Xperia, AOSP — directly on Linux using your host kernel's real `binderfs`, `overlayfs`, user-mode `qemu-arm`, and a native SDL2 display window forced onto Intel/AMD Mesa iGPU (bypassing NVIDIA bugs).
+Run classic Android ROMs — Sony Xperia UI, HTC Sense, Samsung TouchWiz, MIUI, AOSP — directly on Linux using unprivileged `unshare`, `overlayfs`, user-mode `qemu-arm`/`qemu-aarch64`, and a native SDL2 display forced onto Intel/AMD Mesa iGPU (bypassing NVIDIA bugs).
+
+## Tested ROMs & Stability Ranking
+
+| Tier | Firmware | Android | Experience |
+| --- | --- | --- | --- |
+| 🥇 **Most stable & smooth** | **Sony Xperia T (`LT30p`, Xperia UI)** | Android 4.1.2 (API 16) | Smooth ~8s boot (`SONY → XPERIA → wave`), 0 FATAL crashes, PipeWire audio, SIM/SMS/calls, `H+` + `NXDOMAIN`, `0°/270°/90°` accelerometer rotation, YouTube 2012, clean power-off |
+| 🥈 **Mid-tier** | **HTC Desire (HTC Sense 2.1)** | Android 2.3.3 (API 10) | Snappy Rosie home, audio (`/dev/eac`), SIM/calls, `H`, sleep/wake & shutdown; occasional `SystemUI` restarts and white background in some system dialogs |
+| 🥉 **Working with lag & quirks** | **Samsung Galaxy S3 Neo (`GT-I9301I`, TouchWiz)** | Android 4.4.2 (API 19) | Boots with `bootsamsung.qmg`, audio, SIM, `H+`, farewell `shutdown.qmg` & clean exit; heavy UI lags under QEMU, occasional Settings freezes & `... has stopped` popups |
+
+| 🥇 Sony Xperia T (4.1.2) | 🥈 HTC Desire (2.3.3) | 🥉 Samsung S3 Neo (4.4.2) |
+| :---: | :---: | :---: |
+| ![Sony Xperia T Android 4.1.2](docs/screenshots/xperia412.png) | ![HTC Desire Android 2.3.3](docs/screenshots/htc23.png) | ![Samsung Galaxy S3 Neo Android 4.4.2](docs/screenshots/tw442.png) |
+
+> See [README.ru.md](README.ru.md) for the full Russian breakdown of working features and current limitations.
 
 ## Architecture
 
