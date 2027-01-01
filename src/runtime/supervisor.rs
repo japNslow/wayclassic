@@ -51,8 +51,11 @@ pub fn spawn_prop_event_loop(
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         let mut shutting_down = false;
-        let finish_poweroff = |rd: &Path, reason: &str| {
-            println!("  [*] Android shutdown ({reason}) — powering off container...");
+        let finish_poweroff = |rd: &Path, reason: &str, is_reboot: bool| {
+            println!("  [*] Android {} ({reason}) — {} container...",
+                if is_reboot { "reboot" } else { "shutdown" },
+                if is_reboot { "restarting" } else { "powering off" });
+            if is_reboot { let _ = std::fs::write(rd.join("reboot"), format!("{reason}\n")); }
             let _ = std::fs::write(rd.join("poweroff"), format!("{reason}\n"));
             if let Ok(sock) = std::os::unix::net::UnixDatagram::unbound() {
                 let _ = sock.send_to(b"quit", rd.join("fb0.rot"));
@@ -111,12 +114,16 @@ pub fn spawn_prop_event_loop(
                 PropEvent::ShutdownRequested(val) => {
                     if !shutting_down {
                         shutting_down = true;
-                        println!("  [*] sys.shutdown.requested={val} — playing farewell animation...");
+                        let is_reboot = val.starts_with('1') || val.starts_with("reboot");
+                        println!("  [*] sys.shutdown.requested={val} ({}) — playing farewell animation...",
+                            if is_reboot { "reboot" } else { "shutdown" });
                         let rd = run_dir.clone();
                         thread::spawn(move || {
                             thread::sleep(std::time::Duration::from_secs(6));
                             if !rd.join("poweroff").exists() {
-                                println!("  [*] Farewell animation finished — powering off container...");
+                                println!("  [*] Farewell animation finished — {} container...",
+                                    if is_reboot { "restarting" } else { "powering off" });
+                                if is_reboot { let _ = std::fs::write(rd.join("reboot"), format!("reboot-timeout:{val}\n")); }
                                 let _ = std::fs::write(rd.join("poweroff"), format!("shutdown-timeout:{val}\n"));
                                 if let Ok(sock) = std::os::unix::net::UnixDatagram::unbound() {
                                     let _ = sock.send_to(b"quit", rd.join("fb0.rot"));
@@ -126,7 +133,8 @@ pub fn spawn_prop_event_loop(
                     }
                 }
                 PropEvent::PowerOff(reason) => {
-                    finish_poweroff(&run_dir, &reason);
+                    let is_reboot = reason.starts_with("reboot");
+                    finish_poweroff(&run_dir, &reason, is_reboot);
                     break;
                 }
             }

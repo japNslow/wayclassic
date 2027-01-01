@@ -71,8 +71,13 @@ int execl(const char *path, const char *arg, ...) {
     return execve(path, argv, environ);
 }
 
-/* Prevent guest Android services from rebooting the host; signal wayclassic to exit cleanly on poweroff. */
+/* Prevent guest Android services from rebooting the host; signal wayclassic to power off or reboot cleanly. */
 int reboot(int cmd) {
+    /* Linux RB_AUTOBOOT (0x01234567) / RB_RESTART2 (0xa1b2c3d4) trigger a container restart. */
+    if ((unsigned int)cmd == 0x01234567U || (unsigned int)cmd == 0xa1b2c3d4U) {
+        FILE *rf = fopen("/dev/wc_run/reboot", "w");
+        if (rf) { fprintf(rf, "0x%x\n", cmd); fclose(rf); }
+    }
     FILE *f = fopen("/dev/wc_run/poweroff", "w");
     if (f) { fprintf(f, "0x%x\n", cmd); fclose(f); }
     int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);

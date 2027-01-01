@@ -52,17 +52,27 @@ pub struct RunOpts {
 pub fn run_vm(id: &str, opts: RunOpts) -> io::Result<()> {
     if !namespace::in_pidns() && namespace::pidns_supported() {
         if let Ok(exe) = std::env::current_exe() {
-            let mut cmd = Command::new("unshare");
-            cmd.args(["-Urmpf", "--mount-proc", "--"]).arg(exe).arg("run").arg(id);
-            if opts.dry_run { cmd.arg("--dry-run"); }
-            if opts.panel { cmd.arg("--panel"); }
-            if opts.verbose { cmd.arg("--verbose"); cmd.env("WC_DEBUG", "1"); }
-            if opts.strace { cmd.arg("--strace"); cmd.env("WC_STRACE", "1"); }
-            let st = cmd.env("WAYCLASSIC_IN_PIDNS", "1").status()?;
-            if !st.success() {
-                return Err(io::Error::new(io::ErrorKind::Other, format!("container exited with {st}")));
+            let reboot_marker = ImagePaths::for_id(id).run.join("reboot");
+            loop {
+                let _ = std::fs::remove_file(&reboot_marker);
+                let mut ucmd = Command::new("unshare");
+                ucmd.args(["-Urmpf", "--mount-proc", "--"]).arg(&exe).arg("run").arg(id);
+                if opts.dry_run { ucmd.arg("--dry-run"); }
+                if opts.panel { ucmd.arg("--panel"); }
+                if opts.verbose { ucmd.arg("--verbose"); ucmd.env("WC_DEBUG", "1"); }
+                if opts.strace { ucmd.arg("--strace"); ucmd.env("WC_STRACE", "1"); }
+                let st = ucmd.env("WAYCLASSIC_IN_PIDNS", "1").status()?;
+                if reboot_marker.exists() {
+                    let _ = std::fs::remove_file(&reboot_marker);
+                    println!("  [*] Rebooting wayclassic container '{id}'...");
+                    thread::sleep(Duration::from_millis(300));
+                    continue;
+                }
+                if !st.success() {
+                    return Err(io::Error::new(io::ErrorKind::Other, format!("container exited with {st}")));
+                }
+                return Ok(());
             }
-            return Ok(());
         }
     }
     let paths = ImagePaths::for_id(id);
