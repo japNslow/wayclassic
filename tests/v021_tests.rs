@@ -137,3 +137,46 @@ fn kitkat_codec_registry_and_wake_keys_survive_repeated_boot() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn rild_accepts_sub1_preamble_and_replies_to_requests() {
+    use std::io::Read;
+    use wayclassic::runtime::rild;
+
+    let root = tmp_dir("ril_sub1");
+    let srv = rild::start_rild_for_api(&root, &root.join("modem.sock"), false, 16).unwrap();
+    let mut s = UnixStream::connect(root.join("dev/socket/rild")).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    // Drain 4 unsolicited startup frames (1034, 1000, 1019, 1002).
+    for _ in 0..4 {
+        let mut sz = [0u8; 4];
+        s.read_exact(&mut sz).unwrap();
+        let mut buf = vec![0u8; u32::from_be_bytes(sz) as usize];
+        s.read_exact(&mut buf).unwrap();
+    }
+    // Qualcomm/Sony RILJ sends raw 4-byte "SUB1" with no length header.
+    s.write_all(b"SUB1").unwrap();
+    // Follow immediately with RIL_REQUEST_GET_SIM_STATUS (1), token 42.
+    s.write_all(&(8u32).to_be_bytes()).unwrap();
+    s.write_all(&(1i32).to_le_bytes()).unwrap();
+    s.write_all(&(42i32).to_le_bytes()).unwrap();
+    let mut sz = [0u8; 4];
+    s.read_exact(&mut sz).unwrap();
+    let mut rep = vec![0u8; u32::from_be_bytes(sz) as usize];
+    s.read_exact(&mut rep).unwrap();
+    assert_eq!(i32::from_le_bytes(rep[0..4].try_into().unwrap()), 0);
+    assert_eq!(i32::from_le_bytes(rep[4..8].try_into().unwrap()), 42);
+    assert_eq!(i32::from_le_bytes(rep[8..12].try_into().unwrap()), 0);
+    // API 16 RIL_REQUEST_IMS_REGISTRATION_STATE (109) must return [2, 0, 1].
+    s.write_all(&(8u32).to_be_bytes()).unwrap();
+    s.write_all(&(109i32).to_le_bytes()).unwrap();
+    s.write_all(&(43i32).to_le_bytes()).unwrap();
+    s.read_exact(&mut sz).unwrap();
+    let mut ims = vec![0u8; u32::from_be_bytes(sz) as usize];
+    s.read_exact(&mut ims).unwrap();
+    let words: Vec<i32> = ims.chunks_exact(4).map(|w| i32::from_le_bytes(w.try_into().unwrap())).collect();
+    assert_eq!(words, [0, 43, 0, 2, 0, 1]);
+    drop(s);
+    srv.stop();
+    fs::remove_dir_all(root).unwrap();
+}

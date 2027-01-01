@@ -16,6 +16,7 @@ use std::time::Duration;
 struct Call { index: i32, state: i32, is_mt: i32, number: String }
 
 struct Modem {
+    api: u32,
     radio_on: bool,
     samsung_call_details: bool,
     legacy: bool,
@@ -89,7 +90,7 @@ fn schedule_sms_reply(m: Arc<Mutex<Modem>>, from: String, text: String) {
 }
 
 fn handle_req(m: &Arc<Mutex<Modem>>, req_id: i32, token: i32, data: &[u8], mut pos: usize) -> Vec<u8> {
-    let legacy = m.lock().unwrap().legacy;
+    let (api, legacy) = { let g = m.lock().unwrap(); (g.api, g.legacy) };
     let mut out = Vec::new();
     put_i32(&mut out, 0); // RESPONSE_SOLICITED
     put_i32(&mut out, token);
@@ -167,6 +168,7 @@ fn handle_req(m: &Arc<Mutex<Modem>>, req_id: i32, token: i32, data: &[u8], mut p
             let mc = m.clone();
             thread::spawn(move || { thread::sleep(Duration::from_millis(80)); broadcast_unsol(&mc, 1001, &[]); });
         }
+        42 => { put_i32(&mut out, 1); put_i32(&mut out, 0); } // QUERY_FACILITY_LOCK: disabled
         45 => { put_i32(&mut out, 1); put_i32(&mut out, 0); }
         51 => put_str(&mut out, Some("I9301IXXUANF5-WC")),
         57 => { if !legacy { put_i32(&mut out, 9); } put_i32(&mut out, 0); }
@@ -175,6 +177,8 @@ fn handle_req(m: &Arc<Mutex<Modem>>, req_id: i32, token: i32, data: &[u8], mut p
         98 => { put_i32(&mut out, 4); put_str(&mut out, Some(ril_sim::IMEI)); put_str(&mut out, Some("01")); put_str(&mut out, Some("")); put_str(&mut out, Some("")); }
         100 => put_str(&mut out, Some("\"+79990000000\",145")),
         108 => { put_i32(&mut out, 1); put_i32(&mut out, 11); } // HSPA+
+        // API 16 (Jelly Bean 4.1) assigns 109 to IMS_REGISTRATION_STATE (112 on API 17+).
+        109 if api <= 16 => { put_i32(&mut out, 2); put_i32(&mut out, 0); put_i32(&mut out, 1); }
         112 => { put_i32(&mut out, 2); put_i32(&mut out, 0); put_i32(&mut out, 1); } // IMS not registered, 3GPP
         _ => {}
     }
@@ -201,6 +205,9 @@ fn handle_client(mut s: UnixStream, m: Arc<Mutex<Modem>>, stop: Arc<AtomicBool>)
     while !stop.load(Ordering::Relaxed) {
         match s.read_exact(&mut hdr) {
             Ok(()) => {
+                // Qualcomm/Sony multi-SIM RILJ writes a raw 4-byte "SUB1"/"SUB2" preamble
+                // with no length prefix right after connecting to /dev/socket/rild.
+                if &hdr == b"SUB1" || &hdr == b"SUB2" || &hdr == b"SUB3" { continue; }
                 let len = u32::from_be_bytes(hdr) as usize;
                 if len > 1024 * 1024 { break; }
                 let mut buf = vec![0u8; len];
@@ -236,7 +243,7 @@ pub fn start_rild_for_api(root: &Path, modem_sock: &Path, samsung_call_details: 
     let ml = UnixListener::bind(modem_sock)?;
     ml.set_nonblocking(true)?;
     let stop = Arc::new(AtomicBool::new(false));
-    let modem = Arc::new(Mutex::new(Modem { radio_on: api > 13, legacy: api <= 13, samsung_call_details, sms_ref: 0, call: None, conns: Vec::new() }));
+    let modem = Arc::new(Mutex::new(Modem { api, radio_on: api > 13, legacy: api <= 13, samsung_call_details, sms_ref: 0, call: None, conns: Vec::new() }));
 
     let (st1, m1) = (stop.clone(), modem.clone());
     let j1 = thread::spawn(move || {

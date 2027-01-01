@@ -368,7 +368,7 @@ fn install_guest_shims(root: &Path, guest_build_dir: &Path, api: u32) -> io::Res
     }
     if api <= 13 {
         arm_pairs.push(("arm/libwc_power.so", "system/lib/libwc_power.so"));
-    } else if api >= 19 {
+    } else if api >= 16 {
         arm_pairs.push(("arm/audio.primary.wayclassic.so", "system/lib/hw/audio.primary.default.so"));
         arm64_pairs.push(("arm64/audio.primary.wayclassic.so", "system/lib64/hw/audio.primary.default.so"));
     }

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Added Jelly Bean (API 16–18) Audio HAL v1.0 support in `guest/audio_wc.c`
+  with runtime `dlsym` detection of Qualcomm/Sony CAF `set_fm_volume` (`0x54`)
+  vtable layout, plus Qualcomm/Sony RIL `SUB1`/`SUB2` preamble handling,
+  API 16 `RIL_REQUEST_IMS_REGISTRATION_STATE` (109) and `QUERY_FACILITY_LOCK`
+  (42) in `rild.rs` — Sony Xperia T (`LT30p`, Android 4.1.2) now runs with live
+  PipeWire audio, loaded virtual SIM, SMS and zero `com.android.phone` crashes.
 - Added MP4 recording of the native display and internal audio with F9, the
   control panel or `wayclassic record`. Gingerbread uses a lower frame rate
   and mono AAC. Closing the display finalizes an active recording.

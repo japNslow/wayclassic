@@ -1,5 +1,7 @@
 #define _GNU_SOURCE
+#include <dlfcn.h>
 #include <errno.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <sys/time.h>
@@ -13,6 +15,7 @@
 
 #define HARDWARE_MODULE_TAG 0x484d4f44U
 #define HARDWARE_DEVICE_TAG 0x48444556U
+#define AUDIO_DEVICE_API_VERSION_1_0 0x0100U
 #define AUDIO_DEVICE_API_VERSION_2_0 0x0200U
 #define AUDIO_FORMAT_PCM_16_BIT 0x1U
 #define AUDIO_CHANNEL_OUT_STEREO 0x3U
@@ -55,6 +58,7 @@ typedef struct audio_stream_out {
     int (*drain)(struct audio_stream_out *, int);
     int (*flush)(struct audio_stream_out *);
     int (*get_presentation_position)(const struct audio_stream_out *, uint64_t *, struct timespec *);
+    void *_vendor_pad[4]; /* room for vendor/CAF stream_out extensions before private fields */
     /* WayClassic private fields */
     int sock_fd;
     uint32_t rate, channels;
@@ -90,6 +94,32 @@ typedef struct audio_hw_device {
     int (*get_master_mute)(struct audio_hw_device *, bool *);
     bool mic_muted; /* private, after the v2.0 function table */
 } audio_hw_device_t;
+
+/* Qualcomm/Sony CAF Android 4.1-4.2 Audio HAL v1.0 inserts set_fm_volume at 0x54. */
+typedef struct audio_hw_device_qcom_v1 {
+    hw_device_t common;
+    uint32_t (*get_supported_devices)(const struct audio_hw_device *);
+    int (*init_check)(const struct audio_hw_device *);
+    int (*set_voice_volume)(struct audio_hw_device *, float);
+    int (*set_master_volume)(struct audio_hw_device *, float);
+    int (*get_master_volume)(struct audio_hw_device *, float *);
+    int (*set_fm_volume)(struct audio_hw_device *, float);
+    int (*set_mode)(struct audio_hw_device *, int);
+    int (*set_mic_mute)(struct audio_hw_device *, bool);
+    int (*get_mic_mute)(const struct audio_hw_device *, bool *);
+    int (*set_parameters)(struct audio_hw_device *, const char *);
+    char *(*get_parameters)(const struct audio_hw_device *, const char *);
+    size_t (*get_input_buffer_size)(const struct audio_hw_device *, const audio_config_t *);
+    int (*open_output_stream)(struct audio_hw_device *, int, uint32_t, int, audio_config_t *, wc_stream_out_t **);
+    void (*close_output_stream)(struct audio_hw_device *, wc_stream_out_t *);
+    int (*open_input_stream)(struct audio_hw_device *, int, uint32_t, audio_config_t *, wc_stream_in_t **);
+    void (*close_input_stream)(struct audio_hw_device *, wc_stream_in_t *);
+    int (*dump)(const struct audio_hw_device *, int);
+    void *_pad_align;
+    bool mic_muted;
+} audio_hw_device_qcom_v1_t;
+
+_Static_assert(offsetof(audio_hw_device_t, mic_muted) == offsetof(audio_hw_device_qcom_v1_t, mic_muted), "mic_muted offset mismatch");
 
 static int wc_connect_audio(uint32_t rate, uint32_t ch) {
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -157,6 +187,11 @@ static int out_pres_pos(const wc_stream_out_t *o, uint64_t *frames, struct times
 }
 static int out_noop(wc_stream_out_t *o) { (void)o; return 0; }
 
+static int guest_api(void) {
+    const char *v = getenv("WAYCLASSIC_API");
+    return (v && *v) ? atoi(v) : 19;
+}
+static uint32_t adev_supported_devices(const audio_hw_device_t *d) { (void)d; return 0x0bf01c7fU; }
 static int adev_ok(const audio_hw_device_t *d) { (void)d; return 0; }
 static int adev_f(audio_hw_device_t *d, float v) { (void)d; (void)v; return 0; }
 static int adev_gf(audio_hw_device_t *d, float *v) { (void)d; (void)v; return -ENOSYS; }
@@ -204,9 +239,12 @@ static int adev_open_out(audio_hw_device_t *d, int h, uint32_t devs, int fl, aud
     o->common.set_parameters = out_set_param; o->common.get_parameters = out_get_param;
     o->common.add_audio_effect = out_eff; o->common.remove_audio_effect = out_eff;
     o->get_latency = out_latency; o->set_volume = out_vol; o->write = out_write;
-    o->get_render_position = out_render_pos; o->get_next_write_timestamp = out_next_ts;
-    o->pause = out_noop; o->resume = out_noop; o->flush = out_noop;
-    o->get_presentation_position = out_pres_pos;
+    o->get_render_position = out_render_pos;
+    if (guest_api() >= 19) {
+        o->get_next_write_timestamp = out_next_ts;
+        o->pause = out_noop; o->resume = out_noop; o->flush = out_noop;
+        o->get_presentation_position = out_pres_pos;
+    }
     *out = o;
     return 0;
 }
@@ -217,10 +255,29 @@ static int adev_close(hw_device_t *dev) { free(dev); return 0; }
 
 static int wc_audio_open(const hw_module_t *m, const char *id, hw_device_t **dev) {
     if (!id || strcmp(id, "audio_hw_if") != 0) return -EINVAL;
+    int api = guest_api();
+    if (api < 19 && dlsym(RTLD_DEFAULT, "_ZN7android12AudioFlinger11setFmVolumeEf") != NULL) {
+        audio_hw_device_qcom_v1_t *q = calloc(1, sizeof(*q));
+        if (!q) return -ENOMEM;
+        q->common.tag = HARDWARE_DEVICE_TAG; q->common.version = AUDIO_DEVICE_API_VERSION_1_0;
+        q->common.module = (hw_module_t *)m; q->common.close = adev_close;
+        q->get_supported_devices = adev_supported_devices; q->init_check = adev_ok;
+        q->set_voice_volume = adev_f; q->set_master_volume = adev_set_master_volume;
+        q->get_master_volume = adev_gf; q->set_fm_volume = adev_f; q->set_mode = adev_i;
+        q->set_mic_mute = adev_set_mic_mute; q->get_mic_mute = adev_get_mic_mute;
+        q->set_parameters = adev_sp; q->get_parameters = adev_gp;
+        q->get_input_buffer_size = adev_in_sz; q->open_output_stream = adev_open_out;
+        q->close_output_stream = adev_close_out; q->open_input_stream = adev_open_in;
+        q->close_input_stream = adev_close_in; q->dump = adev_dump;
+        *dev = &q->common;
+        return 0;
+    }
     audio_hw_device_t *a = calloc(1, sizeof(*a));
     if (!a) return -ENOMEM;
-    a->common.tag = HARDWARE_DEVICE_TAG; a->common.version = AUDIO_DEVICE_API_VERSION_2_0;
+    a->common.tag = HARDWARE_DEVICE_TAG;
+    a->common.version = (api >= 19) ? AUDIO_DEVICE_API_VERSION_2_0 : AUDIO_DEVICE_API_VERSION_1_0;
     a->common.module = (hw_module_t *)m; a->common.close = adev_close;
+    a->get_supported_devices = adev_supported_devices;
     a->init_check = adev_ok; a->set_voice_volume = adev_f; a->set_master_volume = adev_set_master_volume;
     a->get_master_volume = adev_gf; a->set_mode = adev_i; a->set_mic_mute = adev_set_mic_mute;
     a->get_mic_mute = adev_get_mic_mute; a->set_parameters = adev_sp; a->get_parameters = adev_gp;

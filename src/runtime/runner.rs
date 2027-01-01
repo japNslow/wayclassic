@@ -48,6 +48,7 @@ fn collect_envs(
         ("EMULATED_STORAGE_SOURCE".into(), "/mnt/shell/emulated".into()),
         ("EMULATED_STORAGE_TARGET".into(), "/storage/emulated".into()),
         ("LD_LIBRARY_PATH".into(), ld_path),
+        ("WAYCLASSIC_API".into(), meta.api.to_string()),
     ];
     if let Some(dir) = root.parent().and_then(|p| p.metadata().ok()) {
         envs.push(("WC_INSTANCE".into(), format!("{:x}.{:x}", dir.dev(), dir.ino())));
