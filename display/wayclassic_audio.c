@@ -1,0 +1,115 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <SDL2/SDL.h>
+#include <errno.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+typedef struct {
+    uint32_t sample_rate;
+    uint32_t channels;
+    uint32_t bits;
+} wc_audio_hdr_t;
+
+static volatile sig_atomic_t g_stop = 0;
+static void on_sig(int s) { (void)s; g_stop = 1; }
+
+static int read_exact(int fd, void *buf, size_t n) {
+    uint8_t *p = (uint8_t *)buf;
+    size_t got = 0;
+    while (got < n) {
+        ssize_t r = read(fd, p + got, n - got);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) return -1;
+        got += (size_t)r;
+    }
+    return 0;
+}
+
+static void *client_thread(void *arg) {
+    int fd = (int)(intptr_t)arg;
+    wc_audio_hdr_t hdr;
+    if (read_exact(fd, &hdr, sizeof(hdr)) != 0) { close(fd); return NULL; }
+    if (hdr.sample_rate < 8000 || hdr.sample_rate > 192000) hdr.sample_rate = 44100;
+    if (hdr.channels < 1 || hdr.channels > 2) hdr.channels = 2;
+
+    SDL_AudioSpec want, have;
+    memset(&want, 0, sizeof(want));
+    want.freq = (int)hdr.sample_rate;
+    want.format = AUDIO_S16LSB;
+    want.channels = (Uint8)hdr.channels;
+    want.samples = 1024;
+    SDL_AudioDeviceID dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+    if (!dev) {
+        fprintf(stderr, "wayclassic-audio: SDL_OpenAudioDevice failed: %s\n", SDL_GetError());
+        close(fd);
+        return NULL;
+    }
+    SDL_PauseAudioDevice(dev, 0);
+    fprintf(stderr, "wayclassic-audio: stream %uHz %uch (SDL %dHz %uch)\n",
+            hdr.sample_rate, hdr.channels, have.freq, have.channels);
+
+    uint32_t bps = (uint32_t)have.freq * (uint32_t)have.channels * 2u;
+    uint32_t target_q = bps / 12u; /* ~83ms smooth buffer */
+    uint32_t max_q = bps / 4u;     /* ~250ms cap */
+    uint8_t buf[4096];
+    while (!g_stop) {
+        ssize_t n = read(fd, buf, sizeof(buf));
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        while (!g_stop && SDL_GetQueuedAudioSize(dev) > target_q) {
+            usleep(4000);
+        }
+        if (SDL_GetQueuedAudioSize(dev) > max_q) SDL_ClearQueuedAudio(dev);
+        SDL_QueueAudio(dev, buf, (Uint32)n);
+    }
+    SDL_CloseAudioDevice(dev);
+    close(fd);
+    return NULL;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 2) {
+        fprintf(stderr, "usage: wayclassic-audio <audio-sock>\n");
+        return 2;
+    }
+    signal(SIGPIPE, SIG_IGN);
+    signal(SIGINT, on_sig);
+    signal(SIGTERM, on_sig);
+    if (SDL_Init(SDL_INIT_AUDIO) != 0) {
+        fprintf(stderr, "wayclassic-audio: SDL_Init: %s\n", SDL_GetError());
+        return 1;
+    }
+    const char *sock_path = argv[1];
+    unlink(sock_path);
+    int srv = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (srv < 0) { perror("socket"); return 1; }
+    struct sockaddr_un sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sun_family = AF_UNIX;
+    strncpy(sa.sun_path, sock_path, sizeof(sa.sun_path) - 1);
+    if (bind(srv, (struct sockaddr *)&sa, sizeof(sa)) < 0) { perror("bind"); return 1; }
+    chmod(sock_path, 0666);
+    if (listen(srv, 8) < 0) { perror("listen"); return 1; }
+    fprintf(stderr, "wayclassic-audio: listening on %s (SDL2 %s)\n", sock_path, SDL_GetCurrentAudioDriver());
+    while (!g_stop) {
+        int cli = accept(srv, NULL, NULL);
+        if (cli < 0) { if (errno == EINTR) continue; break; }
+        pthread_t th;
+        if (pthread_create(&th, NULL, client_thread, (void *)(intptr_t)cli) == 0) pthread_detach(th);
+        else close(cli);
+    }
+    close(srv);
+    unlink(sock_path);
+    SDL_Quit();
+    return 0;
+}

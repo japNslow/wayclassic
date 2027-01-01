@@ -37,6 +37,11 @@ Target: Samsung Galaxy S3 Neo `GT-I9301I`, Android 4.4.2 TouchWiz (`KOT49H.I9301
   - `patch_kuser_tls_tree`: upgrades Android 2.x hardcoded `*(void**)0xffff0ff0` kuser TLS reads (both Thumb-1 literal-pool loads with PC-rel slide adjustment and conditional ARM `mvn<cc> #0xf000; ldr<cc> [rX, #-0xf]`) to native multi-thread-safe `mrc<cc> p15, 0, rY, c13, c0, 3`.
   - Inherited fd 9 `ANDROID_PROPERTY_WORKSPACE=9,131072` (via `env` to avoid QEMU `-E` comma splitting) for API `< 19`, `ensure_bin_exec` (`0755`) for CWM/TWRP ZIPs, virtual `/sys/class/power_supply/*` & `/sys/power/wake_lock`, `RomFamily::HtcSense` + Android 2.3 `ro.*_ADJ`/`ro.*_MEM` OOM properties, PixelFlinger `0 0 android` for API `<= 13`, and `RGB_565 → RGBA_8888` conversion in `gralloc` `wc_fb_post()`.
 
+- **Host SDL2/PipeWire Audio Bridge (`display/wayclassic_audio.c`, `guest/audio_wc.c`, `guest/wc_binder32.c`) [WIP]**:
+  - Added `wayclassic-audio` host daemon (`SDL_OpenAudioDevice` / PipeWire `s16le 2ch 44100Hz` on `/dev/wc_run/audio.sock`) auto-started and stopped with every container.
+  - Android 2.3 `/dev/eac` bridge in `guest/wc_binder32.c`: verified live on **HTC Desire (`htc23`)** opening active PipeWire playback stream (`44100Hz 2ch`).
+  - **WIP / TODO**: Android 4.4 `guest/audio_wc.c` (`audio.primary.wayclassic.so`) loads in `AudioFlinger` on TouchWiz 4.4.2, but audio playback & voice-call interaction on `tw442` still need debugging (plus power-button screen wake).
+
 ### Next Up (`v0.2.2`)
 - Host audio output (PipeWire/SDL2) including `PowerOn.ogg` boot sound and UI/ringtone audio.
 - Native host-side HWC compositing for 60 FPS animations.

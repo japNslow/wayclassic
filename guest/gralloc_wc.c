@@ -211,7 +211,7 @@ static int wc_open(const hw_module_t *m, const char *id, hw_device_t **dev) {
         f->stride = (int)f->width;
         f->format = HAL_PIXEL_FORMAT_RGBA_8888;
         f->xdpi = 320.0f; f->ydpi = 320.0f; f->fps = 60.0f; f->numFramebuffers = 2;
-        f->setSwapInterval = wc_fb_swap; f->post = wc_fb_post; f->compositionComplete = wc_fb_noop;
+        f->setSwapInterval = wc_fb_swap; f->post = wc_fb_post; f->compositionComplete = wc_fb_noop; f->enableScreen = wc_fb_swap;
         *dev = &f->common; return 0;
     }
     return -EINVAL;

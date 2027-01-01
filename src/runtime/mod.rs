@@ -93,6 +93,16 @@ pub fn run_vm(id: &str, dry_run: bool) -> io::Result<()> {
         }
     }
 
+    let audio_sock = paths.run.join("audio.sock");
+    let audio_bin = find_asset("build/wayclassic-audio");
+    let audio_child: Option<Child> = if audio_bin.is_file() {
+        let _ = std::fs::remove_file(&audio_sock);
+        let ch = runner::spawn_audio_server(&audio_bin, &audio_sock).ok();
+        for _ in 0..20 { if audio_sock.exists() { break; } thread::sleep(Duration::from_millis(25)); }
+        println!("  [+] started wayclassic-audio (SDL2/PipeWire) at {}", audio_sock.display());
+        ch
+    } else { None };
+
     let gl_sock = paths.run.join("gl.sock");
     let gl_bin = find_asset("build/wayclassic-gl");
     let gl_child: Option<Child> = if gl_bin.is_file() {
@@ -149,6 +159,7 @@ pub fn run_vm(id: &str, dry_run: bool) -> io::Result<()> {
     if let Some(r) = ril_srv { r.stop(); }
     if let Some(mut bd) = binderd_child { let _ = bd.kill(); let _ = bd.wait(); }
     if let Some(mut gl) = gl_child { let _ = gl.kill(); let _ = gl.wait(); }
+    if let Some(mut au) = audio_child { let _ = au.kill(); let _ = au.wait(); }
     if let Some(h) = input_srv { h.stop(); }
     if let Some(h) = b32_handle { h.stop(); }
     binderfs::teardown_binderfs(&binder_dir);

@@ -33,7 +33,8 @@ pub fn prepare_tree(root: &Path, guest_build_dir: &Path, api: u32) -> io::Result
     sanitize_legacy_linker(root)?;
     if api <= 13 { patch_kuser_tls_tree(root)?; }
     configure_software_egl(root, guest_build_dir, api)?;
-    install_guest_shims(root, guest_build_dir)?;
+    if !root.join("dev/eac").exists() { let _ = fs::write(root.join("dev/eac"), b""); }
+    install_guest_shims(root, guest_build_dir, api)?;
     let idc_dir = root.join("system/usr/idc");
     let _ = fs::create_dir_all(&idc_dir);
     let _ = fs::write(idc_dir.join("wayclassic_touch.idc"), "touch.deviceType = touchScreen\ntouch.orientationAware = 1\n");
@@ -311,8 +312,8 @@ pub fn park_profile_apks(root: &Path, apks: &[&str]) -> io::Result<()> {
     Ok(())
 }
 
-fn install_guest_shims(root: &Path, guest_build_dir: &Path) -> io::Result<()> {
-    let arm_pairs = [
+fn install_guest_shims(root: &Path, guest_build_dir: &Path, api: u32) -> io::Result<()> {
+    let mut arm_pairs = vec![
         ("arm/libwc_ashmem.so", "system/lib/libwc_ashmem.so"),
         ("arm/libwc_shim.so", "system/lib/libwc_shim.so"),
         ("arm/libwc_binder32.so", "system/lib/libwc_binder32.so"),
@@ -323,7 +324,7 @@ fn install_guest_shims(root: &Path, guest_build_dir: &Path) -> io::Result<()> {
         ("arm/libGLESv2_wayclassic.so", "system/lib/egl/libGLESv2_wayclassic.so"),
         ("arm/wc_healthd", "system/bin/wc_healthd"),
     ];
-    let arm64_pairs = [
+    let mut arm64_pairs = vec![
         ("arm64/libwc_ashmem.so", "system/lib64/libwc_ashmem.so"),
         ("arm64/libwc_shim.so", "system/lib64/libwc_shim.so"),
         ("arm64/gralloc.wayclassic.so", "system/lib64/hw/gralloc.default.so"),
@@ -332,6 +333,10 @@ fn install_guest_shims(root: &Path, guest_build_dir: &Path) -> io::Result<()> {
         ("arm64/libGLESv1_CM_wayclassic.so", "system/lib64/egl/libGLESv1_CM_wayclassic.so"),
         ("arm64/libGLESv2_wayclassic.so", "system/lib64/egl/libGLESv2_wayclassic.so"),
     ];
+    if api >= 14 {
+        arm_pairs.push(("arm/audio.primary.wayclassic.so", "system/lib/hw/audio.primary.default.so"));
+        arm64_pairs.push(("arm64/audio.primary.wayclassic.so", "system/lib64/hw/audio.primary.default.so"));
+    }
     let has_64 = root.join("system/lib64").is_dir() || root.join("system/bin/linker64").is_file();
     let iter = arm_pairs.iter().chain(if has_64 { arm64_pairs.iter() } else { [].iter() });
     for (src_rel, dst_rel) in iter {

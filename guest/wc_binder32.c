@@ -395,6 +395,20 @@ static int b_write_read(int bfd, bwr32_t *bwr) {
 
 #include "wc_evdev.h"
 
+static int wc_eac_open(void) {
+    int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (s < 0) return -1;
+    struct sockaddr_un sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sun_family = AF_UNIX;
+    strncpy(sa.sun_path, "/dev/wc_run/audio.sock", sizeof(sa.sun_path) - 1);
+    if (connect(s, (struct sockaddr *)&sa, sizeof(sa)) < 0) { close(s); return -1; }
+    uint32_t hdr[3] = { 44100, 2, 16 };
+    if (write(s, hdr, sizeof(hdr)) != (ssize_t)sizeof(hdr)) { close(s); return -1; }
+    if (s < 1024) { is_binder_fd[s] = 0; g_evdev_fd[s] = 0; }
+    return s;
+}
+
 static int raw_open(const char *path, int flags, mode_t mode) {
     return (int)syscall(SYS_openat, AT_FDCWD, path, flags, mode);
 }
@@ -411,6 +425,10 @@ static int handle_open(const char *path, int flags, mode_t mode) {
         int mfd = (int)syscall(__NR_memfd_create, "wc_ashmem", 0);
         if (mfd >= 0 && mfd < 1024) { is_binder_fd[mfd] = 0; g_evdev_fd[mfd] = 0; }
         return mfd;
+    }
+    if (path && strcmp(path, "/dev/eac") == 0) {
+        int afd = wc_eac_open();
+        if (afd >= 0) return afd;
     }
     if (path && strcmp(path, "/dev/input/event0") == 0) {
         int efd = wc_evdev_open();

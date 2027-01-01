@@ -114,6 +114,11 @@ fn build_qemu_cmd(
     cmd
 }
 
+/// Launch the host SDL2 PCM audio server (`wayclassic-audio`) bridged to PipeWire/PulseAudio.
+pub fn spawn_audio_server(audio_bin: &Path, sock_path: &Path) -> io::Result<Child> {
+    Command::new(audio_bin).arg(sock_path).spawn()
+}
+
 /// Launch the host GLES 2.0 Mesa server (`wayclassic-gl`) forced onto Intel/AMD Mesa iGPU.
 pub fn spawn_gl_server(gl_bin: &Path, sock_path: &Path) -> io::Result<Child> {
     Command::new(gl_bin)
