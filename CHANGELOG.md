@@ -64,6 +64,11 @@ Target: Samsung Galaxy S3 Neo `GT-I9301I`, Android 4.4.2 TouchWiz (`KOT49H.I9301
   - Companion PySide6 GUI remote panel (`display/wayclassic_panel.py`) is now opt-in via `wayclassic run <id> --panel`.
   - Added live color-coded terminal debugging stream via `-v` / `--verbose` (tails Android `/dev/log/{main,system,radio}` app launches/crashes/RIL/Audio + service logs + `WC_DEBUG=1`) and full QEMU syscall tracing via `--strace` or `-vv`.
 
+- **Sony Xperia T (`LT30p`, Android 4.1.2 Jelly Bean) & Native Sony `.ftf`/`.sin` Importer (`src/importer/ftf.rs`, `src/runtime/{profiles.rs,fixer.rs,runner.rs,supervisor.rs}`)**:
+  - Added native Sony Flashtool `.ftf` / `.sin` v2 sparse ext4 (`41`-byte hash-chunk table) and Sony ELF `kernel.sin` ramdisk extraction (`wayclassic import <rom.ftf> <id>`).
+  - Verified live on official **Sony Xperia T (`9.1.A.0.489` Europe, Android 4.1.2 / API 16, `720x1280`)**: boots in ~8s with **0 FATAL crashes** through Sony Cosmic Flow `bootanimation` straight onto **Sony Xperia Home** (`WALKMAN`, `Album`, `Movies`, `Sony Select`, thin Sony clock, nav bar).
+  - Upgraded `runner.rs` to bind and pass `/dev/socket/{zygote,installd}` as inherited fd 10 (`ANDROID_SOCKET_*`) like real Android `init` (fixes API 16–18 `LD_PRELOAD` constructor ordering), gated GLES 2.0 to API `>= 18`, HWC 1.1 to API `>= 17`, Audio HAL v2.0 to API `>= 19`, safely parked vendor `audio_policy.<board>.so` when `audio_policy.default.so` exists, and deduplicated `ctl.start` + stopped lingering `bootanim` on `sys.boot_completed=1`.
+
 ### Next Up (`v0.2.2`)
 - Native host-side HWC compositing for 60 FPS animations.
 - Additional ROM testing (Android 5–7 & Redmi 9A / MIUI 12.5 HIDL).

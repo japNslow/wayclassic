@@ -50,6 +50,9 @@ pub fn spawn_prop_event_loop(
             match ev {
                 PropEvent::CtlStart(name) => {
                     if name == "sdumpstate" { continue; }
+                    let already_running = children.lock().unwrap().iter_mut()
+                        .any(|(n, ch)| n == &name && matches!(ch.try_wait(), Ok(None)));
+                    if already_running { continue; }
                     if let Some(spec) = resolve_ctl_service(&name, &svcs, &root) {
                         match runner::spawn_guest_service(&root, &run_dir, &meta, &fb_path, b32_sock.as_deref(), &spec) {
                             Ok(ch) => { println!("  [+] ctl.start {name} (pid {})", ch.id()); children.lock().unwrap().push((name, ch)); }
@@ -63,7 +66,13 @@ pub fn spawn_prop_event_loop(
                         if n == &name { let _ = ch.kill(); let _ = ch.wait(); println!("  [-] ctl.stop {name}"); false } else { true }
                     });
                 }
-                PropEvent::BootCompleted => println!("  [*] sys.boot_completed=1 — Android boot complete!"),
+                PropEvent::BootCompleted => {
+                    println!("  [*] sys.boot_completed=1 — Android boot complete!");
+                    let mut list = children.lock().unwrap();
+                    list.retain_mut(|(n, ch)| {
+                        if n == "bootanim" { let _ = ch.kill(); let _ = ch.wait(); println!("  [-] stopped bootanim (boot complete)"); false } else { true }
+                    });
+                }
             }
         }
     })

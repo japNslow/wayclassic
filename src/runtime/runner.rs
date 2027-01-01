@@ -3,10 +3,12 @@ use super::namespace;
 use crate::importer::init_rc::ServiceSpec;
 use crate::store::ImageMeta;
 use std::ffi::CString;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io;
+use std::os::fd::IntoRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -79,19 +81,35 @@ fn collect_envs(
     if meta.api < 19 {
         envs.push(("ANDROID_PROPERTY_WORKSPACE".into(), format!("9,{}", super::prop_area::PROP_AREA_SIZE)));
     }
-    if let Some(sn) = sock_name { envs.push(("WC_SOCKET_NAME".into(), sn.into())); }
+    if let Some(sn) = sock_name {
+        envs.push((format!("ANDROID_SOCKET_{sn}"), "10".into()));
+    }
     if let Ok(v) = std::env::var("WC_DEBUG") { envs.push(("WC_DEBUG".into(), v)); }
     envs
 }
 
-fn attach_prop_workspace(cmd: &mut Command, root: &Path, api: u32) {
-    if api >= 19 { return; }
-    let Ok(cpath) = CString::new(root.join("dev/__properties__").as_os_str().as_bytes()) else { return; };
+fn attach_inherited_fds(cmd: &mut Command, root: &Path, api: u32, sock_name: Option<&str>) {
+    let prop_cpath = if api < 19 {
+        CString::new(root.join("dev/__properties__").as_os_str().as_bytes()).ok()
+    } else { None };
+    let sock_fd: Option<i32> = sock_name.and_then(|sn| {
+        let sp = root.join("dev/socket").join(sn);
+        let _ = fs::remove_file(&sp);
+        if let Some(d) = sp.parent() { let _ = fs::create_dir_all(d); }
+        let l = UnixListener::bind(&sp).ok()?;
+        let _ = fs::set_permissions(&sp, fs::Permissions::from_mode(0o666));
+        Some(l.into_raw_fd())
+    });
+    if prop_cpath.is_none() && sock_fd.is_none() { return; }
     unsafe {
         cmd.pre_exec(move || {
-            let fd = open(cpath.as_ptr(), 0); // O_RDONLY without O_CLOEXEC
-            if fd >= 0 {
-                if fd != 9 { let _ = dup2(fd, 9); let _ = close(fd); }
+            if let Some(ref cp) = prop_cpath {
+                let fd = open(cp.as_ptr(), 0); // O_RDONLY without O_CLOEXEC
+                if fd >= 0 && fd != 9 { let _ = dup2(fd, 9); let _ = close(fd); }
+            }
+            if let Some(sfd) = sock_fd {
+                let _ = dup2(sfd, 10); // dup2 clears O_CLOEXEC on fd 10
+                if sfd != 10 { let _ = close(sfd); }
             }
             Ok(())
         });
@@ -118,7 +136,7 @@ fn build_qemu_cmd(
         c.arg(&host_bin).args(args);
         c
     };
-    attach_prop_workspace(&mut cmd, root, meta.api);
+    attach_inherited_fds(&mut cmd, root, meta.api, sock_name);
     cmd
 }
 

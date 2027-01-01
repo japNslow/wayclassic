@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 pub enum RomFamily {
     TouchWiz,
     HtcSense,
+    Xperia,
     Miui,
     Generic,
 }
@@ -20,6 +21,9 @@ pub fn detect_family(meta: &ImageMeta, props: &BTreeMap<String, String>) -> RomF
     if brand.to_lowercase().starts_with("htc") || name_l.contains("htc") || name_l.contains("sense") {
         return RomFamily::HtcSense;
     }
+    if brand.to_lowercase().contains("sony") || name_l.contains("xperia") || name_l.contains("sony") {
+        return RomFamily::Xperia;
+    }
     if props.contains_key("ro.miui.ui.version.name") || brand.eq_ignore_ascii_case("xiaomi") || brand.eq_ignore_ascii_case("redmi") {
         return RomFamily::Miui;
     }
@@ -27,9 +31,10 @@ pub fn detect_family(meta: &ImageMeta, props: &BTreeMap<String, String>) -> RomF
 }
 
 pub fn apply_profile_props(family: RomFamily, api: u32, props: &mut BTreeMap<String, String>) {
+    let (gles_flag, gles_ver) = if api >= 18 { ("1", "131072") } else { ("0", "65536") };
     for (k, v) in [
-        ("ro.kernel.qemu", "1"), ("ro.kernel.qemu.gles", "1"), ("ro.debuggable", "1"),
-        ("ro.opengles.version", "131072"), ("ro.hardware.gralloc", "default"),
+        ("ro.kernel.qemu", "1"), ("ro.kernel.qemu.gles", gles_flag), ("ro.debuggable", "1"),
+        ("ro.opengles.version", gles_ver), ("ro.hardware.gralloc", "default"),
         ("ro.config.low_ram", "true"), ("config.disable_atlas", "true"),
         ("persist.sys.ui.hw", "false"), ("ro.setupwizard.mode", "DISABLED"),
         ("service.bootanim.exit", "0"), ("debug.sf.nobootanimation", "0"),
@@ -69,6 +74,10 @@ pub fn profile_park_apks(family: RomFamily) -> &'static [&'static str] {
             "AccuweatherPhone2013.apk", "AccuweatherPhone2013.odex",
         ],
         RomFamily::HtcSense => &["SetupWizard.apk", "HTCSetupWizard.apk", "HtcLockScreen.apk", "Idlescreen_Base.apk", "IdleScreen_Stock.apk"],
+        RomFamily::Xperia => &[
+            "SetupWizard.apk", "SEMCSetupWizard.apk", "Initial-boot-setup.apk", "OneTimeInitializer.apk",
+            "SemcAutoPowerOff.apk", "GoogleServicesFramework.apk", "GooglePartnerSetup.apk", "GmsCore.apk", "Velvet.apk",
+        ],
         RomFamily::Miui => &["Provision.apk", "SetupWizard.apk"],
         RomFamily::Generic => &["SetupWizard.apk"],
     }

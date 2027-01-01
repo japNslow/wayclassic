@@ -274,7 +274,8 @@ fn configure_software_egl(root: &Path, guest_build_dir: &Path, api: u32) -> io::
         let bak = egl_dir.join("egl.cfg.rom");
         if cfg.is_file() && !bak.exists() { let _ = fs::copy(&cfg, &bak); }
         let has_sw = egl_dir.join("libGLES_android.so").is_file();
-        let has_wc = api >= 14 && guest_build_dir.join("arm/libEGL_wayclassic.so").is_file();
+        // SurfaceFlinger requires GLES 1.1 through Android 4.2 (API 17); GLES 2.0 starts at API 18 (4.3).
+        let has_wc = api >= 18 && guest_build_dir.join("arm/libEGL_wayclassic.so").is_file();
         let body = match (has_sw, has_wc) {
             (true, true) => "0 0 android\n0 1 wayclassic\n",
             (false, true) => "0 0 wayclassic\n",
@@ -295,8 +296,9 @@ fn park_vendor_hals(root: &Path) -> io::Result<()> {
             let path = entry?.path();
             let name = match path.file_name().and_then(|n| n.to_str()) { Some(n) => n, None => continue };
             let is_busy_gps = name == "gps.default.so" || name == "flp.default.so";
+            let is_vendor_ap = name.starts_with("audio_policy.") && !name.ends_with(".default.so") && dir.join("audio_policy.default.so").is_file();
             if !name.ends_with(".so") || (!is_busy_gps && (name.ends_with(".default.so") || name.ends_with(".wayclassic.so"))) { continue; }
-            if is_busy_gps || PARK_HAL_PREFIXES.iter().any(|p| name.starts_with(p)) {
+            if is_busy_gps || is_vendor_ap || PARK_HAL_PREFIXES.iter().any(|p| name.starts_with(p)) {
                 let dst = parked.join(format!("{}#{}", rel.replace('/', "#"), name));
                 if !dst.exists() {
                     if fs::rename(&path, &dst).is_err() {
@@ -345,7 +347,6 @@ fn install_guest_shims(root: &Path, guest_build_dir: &Path, api: u32) -> io::Res
         ("arm/libwc_shim.so", "system/lib/libwc_shim.so"),
         ("arm/libwc_binder32.so", "system/lib/libwc_binder32.so"),
         ("arm/gralloc.wayclassic.so", "system/lib/hw/gralloc.default.so"),
-        ("arm/hwcomposer.wayclassic.so", "system/lib/hw/hwcomposer.default.so"),
         ("arm/libEGL_wayclassic.so", "system/lib/egl/libEGL_wayclassic.so"),
         ("arm/libGLESv1_CM_wayclassic.so", "system/lib/egl/libGLESv1_CM_wayclassic.so"),
         ("arm/libGLESv2_wayclassic.so", "system/lib/egl/libGLESv2_wayclassic.so"),
@@ -355,14 +356,19 @@ fn install_guest_shims(root: &Path, guest_build_dir: &Path, api: u32) -> io::Res
         ("arm64/libwc_ashmem.so", "system/lib64/libwc_ashmem.so"),
         ("arm64/libwc_shim.so", "system/lib64/libwc_shim.so"),
         ("arm64/gralloc.wayclassic.so", "system/lib64/hw/gralloc.default.so"),
-        ("arm64/hwcomposer.wayclassic.so", "system/lib64/hw/hwcomposer.default.so"),
         ("arm64/libEGL_wayclassic.so", "system/lib64/egl/libEGL_wayclassic.so"),
         ("arm64/libGLESv1_CM_wayclassic.so", "system/lib64/egl/libGLESv1_CM_wayclassic.so"),
         ("arm64/libGLESv2_wayclassic.so", "system/lib64/egl/libGLESv2_wayclassic.so"),
     ];
+    if api >= 17 {
+        arm_pairs.push(("arm/hwcomposer.wayclassic.so", "system/lib/hw/hwcomposer.default.so"));
+        arm64_pairs.push(("arm64/hwcomposer.wayclassic.so", "system/lib64/hw/hwcomposer.default.so"));
+    } else {
+        let _ = fs::remove_file(root.join("system/lib/hw/hwcomposer.default.so"));
+    }
     if api <= 13 {
         arm_pairs.push(("arm/libwc_power.so", "system/lib/libwc_power.so"));
-    } else {
+    } else if api >= 19 {
         arm_pairs.push(("arm/audio.primary.wayclassic.so", "system/lib/hw/audio.primary.default.so"));
         arm64_pairs.push(("arm64/audio.primary.wayclassic.so", "system/lib64/hw/audio.primary.default.so"));
     }

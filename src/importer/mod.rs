@@ -1,4 +1,5 @@
 pub mod boot_img;
+pub mod ftf;
 pub mod init_rc;
 pub mod odin_tar;
 pub mod prop;
@@ -32,6 +33,8 @@ pub fn import_firmware(src: &Path, custom_id: Option<&str>) -> io::Result<ImageM
     let tmp_dir = paths.run.join("import_tmp");
     if ext == "zip" {
         zip_extract::extract_firmware_zip(src, &paths.rootfs, &tmp_dir)?;
+    } else if ext == "ftf" {
+        ftf::extract_sony_ftf(src, &paths.rootfs, &tmp_dir)?;
     } else if ext == "tar" || ext == "md5" {
         odin_tar::extract_odin_tar(src, &paths.rootfs, &tmp_dir)?;
     } else if ext == "img" {
@@ -45,7 +48,7 @@ pub fn import_firmware(src: &Path, custom_id: Option<&str>) -> io::Result<ImageM
             sparse::extract_ext4(src, &sys_dir)?;
         }
     } else {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unsupported format .{ext} (use .zip, .tar, .tar.md5, or .img)")));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unsupported format .{ext} (use .zip, .ftf, .tar, .tar.md5, or .img)")));
     }
     let _ = fs::remove_dir_all(&tmp_dir);
 
