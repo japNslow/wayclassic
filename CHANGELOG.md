@@ -2,10 +2,13 @@
 
 ## Unreleased
 
+- Added live SDL2 display rotation (`0° / 90° / 270°`) with exact touch
+  coordinate mapping via `F8` hotkey, `<fb0>.rot` socket, and compact
+  `0° / 90° / 270°` buttons on the GUI remote panel.
 - Added local DNS host mapping (`wayclassic net <id> map <domain> <ip>`,
   persisted in `dnsmap.txt`) and unprivileged guest loopback port 80 → 18080
-  redirect (`WAYCLASSIC_HTTP_PORT`) in `guest/wc_dns.h` so retro local servers
-  (e.g., 2011–2012 GData v2.1 YouTube) run without APK patching or root.
+  redirect (IPv4 + dual-stack IPv6 `::ffff:127.0.0.1` via `WAYCLASSIC_HTTP_PORT`)
+  in `guest/wc_dns.h` so retro local servers run without APK patching or root.
 - Added virtual mobile data (`TYPE_MOBILE CONNECTED`, `rmnet0`, auto-injected
   `WayClassic Internet` APN for `250/01`) and unprivileged host DNS proxy
   (`net.sock` + `guest/wc_dns.h`) with live `NXDOMAIN` domain blocking, recent

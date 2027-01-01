@@ -42,7 +42,49 @@ static void send_input(int fd, uint32_t kind, int32_t x, int32_t y, uint32_t cod
 
 static struct sockaddr_un recorder = { .sun_family = AF_UNIX };
 static char rec_state[sizeof(recorder.sun_path)];
+static char rot_sock_path[sizeof(recorder.sun_path)];
 static const char *title;
+
+static int open_rot_sock(const char *path) {
+    unlink(path);
+    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_un sa = { .sun_family = AF_UNIX };
+    snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", path);
+    if (bind(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0) { close(fd); return -1; }
+    chmod(path, 0666);
+    return fd;
+}
+
+static void map_touch(int mx, int my, int ww, int wh, uint32_t fw, uint32_t fh, int rot, int32_t *gx, int32_t *gy) {
+    if (ww <= 0) ww = 1;
+    if (wh <= 0) wh = 1;
+    if (rot == 90) {
+        *gx = (int32_t)((int64_t)my * fw / wh);
+        *gy = (int32_t)((int64_t)(ww - 1 - mx) * fh / ww);
+    } else if (rot == 270) {
+        *gx = (int32_t)((int64_t)(wh - 1 - my) * fw / wh);
+        *gy = (int32_t)((int64_t)mx * fh / ww);
+    } else if (rot == 180) {
+        *gx = (int32_t)((int64_t)(ww - 1 - mx) * fw / ww);
+        *gy = (int32_t)((int64_t)(wh - 1 - my) * fh / wh);
+    } else {
+        *gx = (int32_t)((int64_t)mx * fw / ww);
+        *gy = (int32_t)((int64_t)my * fh / wh);
+    }
+}
+
+static void apply_rotation(SDL_Window *win, int *rot, int next) {
+    next = ((next % 360) + 360) % 360;
+    if (next == *rot) return;
+    int was_land = (*rot == 90 || *rot == 270), is_land = (next == 90 || next == 270);
+    *rot = next;
+    if (was_land != is_land) {
+        int ww = 0, wh = 0;
+        SDL_GetWindowSize(win, &ww, &wh);
+        if (ww > 0 && wh > 0) SDL_SetWindowSize(win, wh, ww);
+    }
+}
 
 static void toggle_recording(void) {
     int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
@@ -64,6 +106,7 @@ int main(int argc, char **argv) {
     const char *in_path = argc >= 3 ? argv[2] : "";
     snprintf(recorder.sun_path, sizeof(recorder.sun_path), "%s.rec", fb_path);
     snprintf(rec_state, sizeof(rec_state), "%s.active", fb_path);
+    snprintf(rot_sock_path, sizeof(rot_sock_path), "%s.rot", fb_path);
     title = argc >= 4 ? argv[3] : "wayclassic";
 
     int fd = open(fb_path, O_RDONLY);
@@ -122,12 +165,22 @@ static int run_loop(SDL_Window *win, SDL_Renderer *ren, SDL_Texture *tex,
         fprintf(stderr, "wayclassic-display: renderer=%s (%ux%u, input=%s)\n",
                 info.name, hdr->width, hdr->height, in_fd >= 0 ? "connected" : "off");
     }
-    int running = 1, pressed = 0, power_down = 0, was_blank = 0;
+    int running = 1, pressed = 0, power_down = 0, was_blank = 0, rot = 0;
+    int rot_fd = open_rot_sock(rot_sock_path);
     uint32_t last_seq = UINT32_MAX;
     int recording = 0;
     char rec_title[512];
     snprintf(rec_title, sizeof(rec_title), "● REC — %s", title);
     while (running) {
+        if (rot_fd >= 0) {
+            char rbuf[32];
+            ssize_t rn = recv(rot_fd, rbuf, sizeof(rbuf) - 1, MSG_DONTWAIT);
+            if (rn > 0) {
+                rbuf[rn] = '\0';
+                if (!strncmp(rbuf, "next", 4)) apply_rotation(win, &rot, rot == 0 ? 90 : (rot == 90 ? 270 : 0));
+                else apply_rotation(win, &rot, atoi(rbuf));
+            }
+        }
         int active = access(rec_state, F_OK) == 0;
         if (recording != active) {
             recording = active;
@@ -142,6 +195,8 @@ static int run_loop(SDL_Window *win, SDL_Renderer *ren, SDL_Texture *tex,
                 if (ev.type == SDL_KEYDOWN && ev.key.keysym.sym == SDLK_q && (ev.key.keysym.mod & KMOD_CTRL)) running = 0;
                 uint32_t kc = map_key(ev.key.keysym.sym);
                 int down = ev.type == SDL_KEYDOWN;
+                if (down && !ev.key.repeat && ev.key.keysym.sym == SDLK_F8)
+                    apply_rotation(win, &rot, rot == 0 ? 90 : (rot == 90 ? 270 : 0));
                 if (down && !ev.key.repeat && ev.key.keysym.sym == SDLK_F9) toggle_recording();
                 if (kc == 116) {
                     if (ev.key.repeat || power_down == down) continue;
@@ -153,12 +208,12 @@ static int run_loop(SDL_Window *win, SDL_Renderer *ren, SDL_Texture *tex,
                 power_down = 0;
             } else if (ev.type == SDL_MOUSEBUTTONDOWN || ev.type == SDL_MOUSEBUTTONUP) {
                 pressed = (ev.type == SDL_MOUSEBUTTONDOWN);
-                int32_t gx = (int32_t)((int64_t)ev.button.x * hdr->width / (ww > 0 ? ww : 1));
-                int32_t gy = (int32_t)((int64_t)ev.button.y * hdr->height / (wh > 0 ? wh : 1));
+                int32_t gx, gy;
+                map_touch(ev.button.x, ev.button.y, ww, wh, hdr->width, hdr->height, rot, &gx, &gy);
                 send_input(in_fd, 1, gx, gy, 330, pressed);
             } else if (ev.type == SDL_MOUSEMOTION && pressed) {
-                int32_t gx = (int32_t)((int64_t)ev.motion.x * hdr->width / (ww > 0 ? ww : 1));
-                int32_t gy = (int32_t)((int64_t)ev.motion.y * hdr->height / (wh > 0 ? wh : 1));
+                int32_t gx, gy;
+                map_touch(ev.motion.x, ev.motion.y, ww, wh, hdr->width, hdr->height, rot, &gx, &gy);
                 send_input(in_fd, 1, gx, gy, 330, 1);
             }
         }
@@ -168,10 +223,20 @@ static int run_loop(SDL_Window *win, SDL_Renderer *ren, SDL_Texture *tex,
             last_seq = hdr->frame_seq;
         }
         SDL_RenderClear(ren);
-        if (!blank) SDL_RenderCopy(ren, tex, NULL, NULL);
+        if (!blank) {
+            if (rot == 0) SDL_RenderCopy(ren, tex, NULL, NULL);
+            else {
+                int ww = 0, wh = 0; SDL_GetWindowSize(win, &ww, &wh);
+                int rw = (rot == 90 || rot == 270) ? wh : ww;
+                int rh = (rot == 90 || rot == 270) ? ww : wh;
+                SDL_Rect dst = { (ww - rw) / 2, (wh - rh) / 2, rw, rh };
+                SDL_RenderCopyEx(ren, tex, NULL, &dst, (double)rot, NULL, SDL_FLIP_NONE);
+            }
+        }
         was_blank = blank;
         SDL_RenderPresent(ren);
         SDL_Delay(16);
     }
+    if (rot_fd >= 0) { close(rot_fd); unlink(rot_sock_path); }
     return 0;
 }

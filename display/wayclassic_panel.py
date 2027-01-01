@@ -100,6 +100,14 @@ class WayClassicPanel(QWidget):
         self.rec = QPushButton("⏺  Запись экрана со звуком · F9")
         self.rec.clicked.connect(self._record)
         l1.addWidget(self.rec)
+        rot_row = QHBoxLayout()
+        rot_row.setSpacing(5)
+        for lbl, deg in (("📱 0°", "0"), ("🔄 90°", "90"), ("🔄 270°", "270")):
+            rb = QPushButton(lbl)
+            rb.setObjectName("chip")
+            rb.clicked.connect(lambda _=False, d=deg, lb=lbl: self._rotate(d, lb))
+            rot_row.addWidget(rb)
+        l1.addLayout(rot_row)
         self.rec_timer = QTimer(self)
         self.rec_timer.timeout.connect(self._refresh_rec)
         self.rec_timer.start(250)
@@ -166,6 +174,15 @@ class WayClassicPanel(QWidget):
                 sock.sendto(b"toggle", str(Path(self.in_sock).with_name("fb0.rec")))
         except OSError:
             self.status.setText("Запись недоступна")
+
+    def _rotate(self, deg: str, label: str):
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+                sock.setblocking(False)
+                sock.sendto(deg.encode("ascii"), str(Path(self.in_sock).with_name("fb0.rot")))
+            self.status.setText(f"🔄 Экран: {label} (F8)")
+        except OSError:
+            self.status.setText("Поворот недоступен")
 
     def _refresh_rec(self):
         marker = Path(self.in_sock).with_name("fb0.active")
