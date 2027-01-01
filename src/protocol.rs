@@ -40,12 +40,43 @@ impl FbHeader {
     }
 }
 
-/// Create and pre-size the shared `fb0` backing file (header + RGBA8888 pixel buffer) with a boot gradient.
-pub fn init_fb_file(path: &Path, width: u32, height: u32) -> io::Result<File> {
+/// Decode an Android RGB565 RLE boot splash (`/logo.rle` or `/initlogo.rle`) into RGBA8888.
+pub fn load_rle_splash(root: &Path, width: u32, height: u32) -> Option<Vec<u8>> {
+    let rle_path = ["logo.rle", "initlogo.rle"].iter().map(|n| root.join(n)).find(|p| p.is_file())?;
+    let data = std::fs::read(rle_path).ok()?;
+    let total = (width as usize) * (height as usize);
+    let mut out = vec![0u8; total * 4];
+    let mut px = 0usize;
+    let mut i = 0usize;
+    while i + 4 <= data.len() && px < total {
+        let cnt = u16::from_le_bytes([data[i], data[i + 1]]) as usize;
+        let c = u16::from_le_bytes([data[i + 2], data[i + 3]]);
+        let r = (((c >> 11) & 31) as u32 * 255 / 31) as u8;
+        let g = (((c >> 5) & 63) as u32 * 255 / 63) as u8;
+        let b = ((c & 31) as u32 * 255 / 31) as u8;
+        for _ in 0..cnt {
+            if px >= total { break; }
+            let o = px * 4;
+            out[o] = r; out[o + 1] = g; out[o + 2] = b; out[o + 3] = 255;
+            px += 1;
+        }
+        i += 4;
+    }
+    if px == 0 { return None; }
+    Some(out)
+}
+
+/// Create and pre-size the shared `fb0` backing file, using `/logo.rle` when available.
+pub fn init_fb_file_with_splash(path: &Path, width: u32, height: u32, root: Option<&Path>) -> io::Result<File> {
     if let Some(p) = path.parent() { std::fs::create_dir_all(p)?; }
     let mut f = OpenOptions::new().create(true).read(true).write(true).truncate(true).open(path)?;
     let hdr = FbHeader::new(width, height);
     f.write_all(&hdr.to_bytes())?;
+    if let Some(rgba) = root.and_then(|r| load_rle_splash(r, width, height)) {
+        f.write_all(&rgba)?;
+        f.flush()?;
+        return Ok(f);
+    }
     let mut row = vec![0u8; (width * 4) as usize];
     for y in 0..height {
         let r = (18 + (y * 28 / height.max(1))) as u8;
@@ -58,4 +89,9 @@ pub fn init_fb_file(path: &Path, width: u32, height: u32) -> io::Result<File> {
     }
     f.flush()?;
     Ok(f)
+}
+
+/// Create and pre-size the shared `fb0` backing file (header + RGBA8888 pixel buffer) with a boot gradient.
+pub fn init_fb_file(path: &Path, width: u32, height: u32) -> io::Result<File> {
+    init_fb_file_with_splash(path, width, height, None)
 }

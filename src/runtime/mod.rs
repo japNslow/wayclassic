@@ -20,7 +20,7 @@ pub mod supervisor;
 
 use crate::importer::init_rc::load_services;
 use crate::importer::prop;
-use crate::protocol::init_fb_file;
+use crate::protocol::init_fb_file_with_splash;
 use crate::store::{load_meta, ImagePaths};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -134,7 +134,7 @@ pub fn run_vm(id: &str, opts: RunOpts) -> io::Result<()> {
     let fb_path = paths.run.join("fb0");
     let input_sock = paths.run.join("input.sock");
     let evdev_sock = paths.run.join("event0.sock");
-    let _fb = init_fb_file(&fb_path, meta.width, meta.height)?;
+    let _fb = init_fb_file_with_splash(&fb_path, meta.width, meta.height, Some(&root))?;
     let input_srv = input::start_input_server(&input_sock, &evdev_sock, &root.join("dev/input/event0"), meta.abi == "arm64-v8a", meta.api <= 13).ok();
     let display_bin = find_asset("build/wayclassic-display");
     let mut display_child = if display_bin.is_file() {
