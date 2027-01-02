@@ -140,29 +140,44 @@ struct hostent *gethostbyname2(const char *name, int af) {
 }
 struct hostent *gethostbyname(const char *name) { return gethostbyname2(name, AF_INET); }
 
-/* Redirect guest loopback port 80 (IPv4 127.0.0.1 and IPv6 ::1 / ::ffff:127.0.0.1)
- * to an unprivileged host local HTTP server port (default 18080) without root. */
+/* Redirect guest loopback port 80 -> 18080 and 443 -> 18443 to unprivileged host
+ * local HTTP/HTTPS servers (nostalgia-apps) without root or APK patching. */
+static uint16_t wc_loopback_redir_port(uint16_t net_port) {
+    uint16_t hp = ntohs(net_port);
+    if (hp == 80) {
+        const char *e = getenv("WAYCLASSIC_HTTP_PORT");
+        int p = (e && *e) ? atoi(e) : 18080;
+        return (p > 0 && p <= 65535) ? htons((uint16_t)p) : 0;
+    }
+    if (hp == 443) {
+        const char *e = getenv("WAYCLASSIC_HTTPS_PORT");
+        int p = (e && *e) ? atoi(e) : 18443;
+        return (p > 0 && p <= 65535) ? htons((uint16_t)p) : 0;
+    }
+    return 0;
+}
+
 int connect(int fd, const struct sockaddr *addr, socklen_t len) {
     struct sockaddr_in redir4;
     struct sockaddr_in6 redir6;
-    const char *envp = getenv("WAYCLASSIC_HTTP_PORT");
-    int port = (envp && *envp) ? atoi(envp) : 18080;
-    if (addr && port > 0 && port <= 65535) {
+    if (addr) {
         if (addr->sa_family == AF_INET && len >= (socklen_t)sizeof(struct sockaddr_in)) {
             const struct sockaddr_in *s4 = (const struct sockaddr_in *)addr;
-            if (s4->sin_addr.s_addr == htonl(INADDR_LOOPBACK) && s4->sin_port == htons(80)) {
+            uint16_t np = (s4->sin_addr.s_addr == htonl(INADDR_LOOPBACK)) ? wc_loopback_redir_port(s4->sin_port) : 0;
+            if (np) {
                 redir4 = *s4;
-                redir4.sin_port = htons((uint16_t)port);
+                redir4.sin_port = np;
                 addr = (const struct sockaddr *)&redir4;
             }
         } else if (addr->sa_family == AF_INET6 && len >= (socklen_t)sizeof(struct sockaddr_in6)) {
             static const uint8_t v4loop[16] = {0,0,0,0,0,0,0,0,0,0,0xff,0xff,127,0,0,1};
             static const uint8_t v6loop[16] = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1};
             const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)addr;
-            if (s6->sin6_port == htons(80) &&
-                (!memcmp(&s6->sin6_addr, v4loop, 16) || !memcmp(&s6->sin6_addr, v6loop, 16))) {
+            uint16_t np = (!memcmp(&s6->sin6_addr, v4loop, 16) || !memcmp(&s6->sin6_addr, v6loop, 16))
+                ? wc_loopback_redir_port(s6->sin6_port) : 0;
+            if (np) {
                 redir6 = *s6;
-                redir6.sin6_port = htons((uint16_t)port);
+                redir6.sin6_port = np;
                 addr = (const struct sockaddr *)&redir6;
             }
         }
