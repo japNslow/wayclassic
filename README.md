@@ -10,13 +10,13 @@ Run classic Android ROMs — Sony Xperia UI, HTC Sense, Samsung TouchWiz, MIUI, 
 
 | Tier | Firmware | Android | Experience |
 | --- | --- | --- | --- |
-| 🥇 **Most stable & smooth** | **Sony Xperia T (`LT30p`, Xperia UI)** | Android 4.1.2 (API 16) | Smooth ~8s boot (`SONY → XPERIA → wave`), 0 FATAL crashes, PipeWire audio, SIM/SMS/calls, `H+` + `NXDOMAIN`, `0°/270°/90°` accelerometer rotation, YouTube 2012, clean power-off |
-| 🥈 **Mid-tier** | **HTC Desire (HTC Sense 2.1)** | Android 2.3.3 (API 10) | Snappy Rosie home, audio (`/dev/eac`), SIM/calls, `H`, sleep/wake & shutdown; occasional `SystemUI` restarts and legacy Android 2.3 TLS |
-| 🥉 **Working with lag & quirks** | **Samsung Galaxy S3 Neo (`GT-I9301I`, TouchWiz)** | Android 4.4.2 (API 19) | Boots with `bootsamsung.qmg`, audio, SIM, `H+`, farewell `shutdown.qmg` & clean exit; heavy UI lags under QEMU, occasional Settings freezes & `... has stopped` popups |
+| 🥇 **Most stable & smooth** | **Sony Xperia T (`LT30p`, Xperia UI)** | Android 4.1.2 (API 16) | Smooth ~8s boot (`SONY → XPERIA → wave`), 0 FATAL crashes, PipeWire audio, SIM/SMS/calls, `H+` + `NXDOMAIN`, `0°/270°/90°` accelerometer rotation, YouTube 2012, VK 3.0, clean power-off |
+| 🥈 **Smooth & accelerated (API 19)** | **Samsung Galaxy S3 Neo (`GT-I9301I`, TouchWiz)** | Android 4.4.2 (API 19) | Hardware Intel/AMD Mesa EGL (no `llvmpipe`) + native x86_64 HWC 1.2 compositor: very smooth lockscreen swipe animation, smooth app-open & 55 FPS drawer animations, translucent status bar, 0 startup crashes, audio, SIM, `H+`, `shutdown.qmg`; **widgets/gadgets can still occasionally trigger a black artifact** |
+| 🥉 **Fast retro 2011** | **HTC Desire (HTC Sense 2.1)** | Android 2.3.3 (API 10) | Snappy Rosie home, audio (`/dev/eac`), auto-active `LatinIME` keyboard, SIM/calls, `H`, YouTube 2011 & Twitter 2.1.2, sleep/wake & shutdown; occasional `SystemUI` restarts and legacy Android 2.3 TLS |
 
-| 🥇 Sony Xperia T (4.1.2) | 🥈 HTC Desire (2.3.3) | 🥉 Samsung S3 Neo (4.4.2) |
+| 🥇 Sony Xperia T (4.1.2) | 🥈 Samsung S3 Neo (4.4.2) | 🥉 HTC Desire (2.3.3) |
 | :---: | :---: | :---: |
-| ![Sony Xperia T Android 4.1.2](docs/screenshots/xperia412.png) | ![HTC Desire Android 2.3.3](docs/screenshots/htc23.png) | ![Samsung Galaxy S3 Neo Android 4.4.2](docs/screenshots/tw442.png) |
+| ![Sony Xperia T Android 4.1.2](docs/screenshots/xperia412.png) | ![Samsung Galaxy S3 Neo Android 4.4.2](docs/screenshots/tw442.png) | ![HTC Desire Android 2.3.3](docs/screenshots/htc23.png) |
 
 > See [README.ru.md](README.ru.md) for the full Russian breakdown of working features and current limitations.
 
