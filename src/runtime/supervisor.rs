@@ -110,6 +110,20 @@ pub fn spawn_prop_event_loop(
                     list.retain_mut(|(n, ch)| {
                         if n == "bootanim" { let _ = ch.kill(); let _ = ch.wait(); println!("  [-] stopped bootanim (boot complete)"); false } else { true }
                     });
+                    drop(list);
+                    if meta.api <= 10 {
+                        let ime_spec = ServiceSpec {
+                            name: "wc_ime_init".into(),
+                            argv: vec![
+                                "/system/bin/service".into(), "call".into(), "input_method".into(), "11".into(),
+                                "i32".into(), "0".into(), "i32".into(), "0".into(),
+                                "i32".into(), "0".into(), "i32".into(), "0".into(),
+                                "s16".into(), "com.android.inputmethod.latin/.LatinIME".into(),
+                            ],
+                            disabled: false, oneshot: true,
+                        };
+                        let _ = runner::spawn_guest_service(&root, &run_dir, &meta, &fb_path, b32_sock.as_deref(), &ime_spec);
+                    }
                 }
                 PropEvent::ShutdownRequested(val) => {
                     if !shutting_down {
