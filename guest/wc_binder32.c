@@ -14,6 +14,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <ucontext.h>
 #include <unistd.h>
@@ -393,6 +394,11 @@ static int wc_eac_open(void) {
     sa.sun_family = AF_UNIX;
     strncpy(sa.sun_path, "/dev/wc_run/audio.sock", sizeof(sa.sun_path) - 1);
     if (connect(s, (struct sockaddr *)&sa, sizeof(sa)) < 0) { close(s); return -1; }
+    /* Keep AudioFlinger latency bounded so video/audio stay synced without 770ms stalls. */
+    int sndbuf = 8192;
+    struct timeval limit = { .tv_usec = 250000 };
+    setsockopt(s, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit));
     uint32_t hdr[3] = { 44100, 2, 16 };
     if (write(s, hdr, sizeof(hdr)) != (ssize_t)sizeof(hdr)) { close(s); return -1; }
     if (s < 1024) { is_binder_fd[s] = 0; g_evdev_fd[s] = 0; }

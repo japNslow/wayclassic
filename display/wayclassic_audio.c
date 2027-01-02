@@ -61,6 +61,8 @@ static int read_exact(int fd, void *buf, size_t n) {
 
 static void *client_thread(void *arg) {
     int fd = (int)(intptr_t)arg;
+    int rcvbuf = 8192;
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
     wc_audio_hdr_t hdr;
     if (read_exact(fd, &hdr, sizeof(hdr)) != 0) { close(fd); return NULL; }
     if (hdr.sample_rate < 8000 || hdr.sample_rate > 192000 ||
@@ -86,8 +88,8 @@ static void *client_thread(void *arg) {
             hdr.sample_rate, hdr.channels, have.freq, have.channels);
 
     uint32_t bps = (uint32_t)have.freq * (uint32_t)have.channels * 2u;
-    uint32_t target_q = bps / 12u; /* ~83ms smooth buffer */
-    uint32_t max_q = bps / 4u;     /* ~250ms cap */
+    uint32_t target_q = bps / 20u; /* ~50ms tight A/V sync buffer */
+    uint32_t max_q = bps / 6u;     /* ~166ms cap */
     int tap = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     unsigned stream = __atomic_add_fetch(&stream_seq, 1, __ATOMIC_RELAXED);
     SDL_AudioStream *cvt = SDL_NewAudioStream(have.format, have.channels, have.freq,
@@ -95,7 +97,7 @@ static void *client_thread(void *arg) {
     wc_level level = { .gain = 8.0f };
     const char *mode = getenv("WAYCLASSIC_LEVEL");
     int leveling = !mode || strcmp(mode, "0") != 0;
-    int16_t samples[2048];
+    int16_t samples[1024];
     uint8_t *buf = (uint8_t *)samples;
     size_t pending = 0, align = have.channels * 2;
     while (!g_stop) {
