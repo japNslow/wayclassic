@@ -38,7 +38,7 @@ fn reply_for(line: &str, data_on: bool) -> String {
         return format!("213 {seq} 02:00:00:00:00:00 0.0.0.0 0 down\0");
     }
     if cmd == "volume" && sub == "list" {
-        return format!("110 {seq} 0 sdcard /mnt/sdcard 4\0200 {seq} Volumes listed.\0");
+        return format!("110 {seq} sdcard /mnt/sdcard 4\0200 {seq} Volumes listed.\0");
     }
     format!("200 {seq} 0\0")
 }

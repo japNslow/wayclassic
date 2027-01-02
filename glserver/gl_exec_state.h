@@ -27,7 +27,9 @@ static int handle_gl_state(gl_client_t *c, uint16_t op, const uint8_t *p, uint32
     case OP_GL_GET_ERROR: return send_i32(c->fd, op, (int32_t)glGetError());
     case OP_GL_GET_INTEGERV: {
         GLint vals[4] = {0, 0, 0, 0};
-        glGetIntegerv(u32_at(p, 0), vals);
+        GLenum pn = u32_at(p, 0);
+        if (pn == GL_FRAMEBUFFER_BINDING) vals[0] = (GLint)c->guest_fbo;
+        else glGetIntegerv(pn, vals);
         return send_rep(c->fd, op, vals, 16);
     }
     case OP_GL_GET_STRING: {

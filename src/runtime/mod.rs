@@ -131,21 +131,22 @@ pub fn run_vm(id: &str, opts: RunOpts) -> io::Result<()> {
         ch
     } else { None };
 
+    let fb_path = paths.run.join("fb0");
+    let _ = std::fs::remove_file(paths.run.join("poweroff"));
+    let _fb = init_fb_file_with_splash(&fb_path, meta.width, meta.height, Some(&root))?;
+
     let gl_sock = paths.run.join("gl.sock");
     let gl_bin = find_asset("build/wayclassic-gl");
     let gl_child: Option<Child> = if gl_bin.is_file() {
         let _ = std::fs::remove_file(&gl_sock);
-        let ch = runner::spawn_gl_server(&gl_bin, &gl_sock).ok();
+        let ch = runner::spawn_gl_server(&gl_bin, &gl_sock, &fb_path).ok();
         for _ in 0..20 { if gl_sock.exists() { break; } thread::sleep(Duration::from_millis(25)); }
-        println!("  [+] started wayclassic-gl (Intel Iris Xe GLES 2.0) at {}", gl_sock.display());
+        println!("  [+] started wayclassic-gl (Intel Iris Xe GLES 2.0 + host HWC) at {}", gl_sock.display());
         ch
     } else { None };
 
-    let fb_path = paths.run.join("fb0");
-    let _ = std::fs::remove_file(paths.run.join("poweroff"));
     let input_sock = paths.run.join("input.sock");
     let evdev_sock = paths.run.join("event0.sock");
-    let _fb = init_fb_file_with_splash(&fb_path, meta.width, meta.height, Some(&root))?;
     let input_srv = input::start_input_server(&input_sock, &evdev_sock, &root.join("dev/input/event0"), meta.abi == "arm64-v8a", meta.api <= 13).ok();
     let display_bin = find_asset("build/wayclassic-display");
     let mut display_child = if display_bin.is_file() {

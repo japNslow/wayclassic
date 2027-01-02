@@ -1,11 +1,54 @@
 #pragma once
+#include <stdio.h>
 #include "gl_state.h"
+
+#ifndef EGL_PLATFORM_DEVICE_EXT
+#define EGL_PLATFORM_DEVICE_EXT 0x313F
+#endif
+#ifndef EGL_DRM_RENDER_NODE_FILE_EXT
+#define EGL_DRM_RENDER_NODE_FILE_EXT 0x3377
+#endif
+
+static int drm_node_is_non_nvidia(const char *node) {
+    if (!node) return 0;
+    const char *base = strrchr(node, '/');
+    base = base ? base + 1 : node;
+    char path[128], buf[32];
+    snprintf(path, sizeof(path), "/sys/class/drm/%s/device/vendor", base);
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    int ok = (fgets(buf, sizeof(buf), f) != NULL && strstr(buf, "10de") == NULL);
+    fclose(f);
+    return ok;
+}
+
+static EGLDisplay pick_hw_egl_display(void) {
+    PFNEGLQUERYDEVICESEXTPROC qdevs = (PFNEGLQUERYDEVICESEXTPROC)eglGetProcAddress("eglQueryDevicesEXT");
+    PFNEGLQUERYDEVICESTRINGEXTPROC qstr = (PFNEGLQUERYDEVICESTRINGEXTPROC)eglGetProcAddress("eglQueryDeviceStringEXT");
+    PFNEGLGETPLATFORMDISPLAYEXTPROC gp = (PFNEGLGETPLATFORMDISPLAYEXTPROC)eglGetProcAddress("eglGetPlatformDisplayEXT");
+    if (qdevs && qstr && gp) {
+        EGLDeviceEXT devs[16];
+        EGLint nd = 0;
+        if (qdevs(16, devs, &nd) && nd > 0) {
+            for (EGLint i = 0; i < nd; i++) {
+                const char *node = qstr(devs[i], EGL_DRM_RENDER_NODE_FILE_EXT);
+                if (drm_node_is_non_nvidia(node)) {
+                    EGLDisplay d = gp(EGL_PLATFORM_DEVICE_EXT, devs[i], NULL);
+                    if (d != EGL_NO_DISPLAY) return d;
+                }
+            }
+        }
+    }
+    if (gp) {
+        EGLDisplay d = gp(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
+        if (d != EGL_NO_DISPLAY) return d;
+    }
+    return eglGetDisplay(EGL_DEFAULT_DISPLAY);
+}
 
 static int egl_init_client(gl_client_t *c) {
     if (c->dpy != EGL_NO_DISPLAY) return 0;
-    PFNEGLGETPLATFORMDISPLAYEXTPROC gp = (PFNEGLGETPLATFORMDISPLAYEXTPROC)eglGetProcAddress("eglGetPlatformDisplayEXT");
-    if (gp) c->dpy = gp(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
-    if (c->dpy == EGL_NO_DISPLAY) c->dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    c->dpy = pick_hw_egl_display();
     if (c->dpy == EGL_NO_DISPLAY || !eglInitialize(c->dpy, NULL, NULL)) return -1;
     eglBindAPI(EGL_OPENGL_ES_API);
     const EGLint ca[] = { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
@@ -20,6 +63,11 @@ static int egl_init_client(gl_client_t *c) {
     if (c->ctx == EGL_NO_CONTEXT) return -1;
     if (!eglMakeCurrent(c->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, c->ctx)) return -1;
     glGenBuffers(MAX_ATTRS, c->client_vbo);
+    static int logged = 0;
+    if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED)) {
+        fprintf(stderr, "wayclassic-gl: active EGL renderer = %s (%s)\n",
+                (const char *)glGetString(GL_RENDERER), (const char *)glGetString(GL_VENDOR));
+    }
     return 0;
 }
 
@@ -65,8 +113,9 @@ static int handle_egl_op(gl_client_t *c, uint16_t op, const uint8_t *p, uint32_t
         gl_surf_t *s = find_surf(c, id);
         c->cur_surf = s ? s->id : 0;
         c->cur_fbo = s ? s->fbo : 0;
+        c->guest_fbo = 0;
         glBindFramebuffer(GL_FRAMEBUFFER, c->cur_fbo);
-        if (s) glViewport(0, 0, (GLsizei)s->w, (GLsizei)s->h);
+        if (s && !s->vp_init) { glViewport(0, 0, (GLsizei)s->w, (GLsizei)s->h); s->vp_init = 1; }
         return send_i32(c->fd, op, 1);
     }
     if (op == OP_EGL_SWAP_FD && len >= 20) {
@@ -91,6 +140,7 @@ static int handle_egl_op(gl_client_t *c, uint16_t op, const uint8_t *p, uint32_t
                 glPixelStorei(GL_PACK_ALIGNMENT, prev_pa);
                 glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fb);
                 uint32_t ch = s->h < gbh ? s->h : gbh, cw = s->w < gbw ? s->w : gbw;
+                if (cw < gbw || ch < gbh) memset(dst, 0, gbsz);
                 for (uint32_t y = 0; y < ch; y++) {
                     memcpy(dst + (size_t)y * gbst * 4, c->swap_buf + (size_t)(s->h - 1 - y) * s->w * 4, cw * 4);
                 }

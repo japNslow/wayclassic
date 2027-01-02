@@ -5,12 +5,17 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
+#include "../glserver/glproto.h"
 
 #define HARDWARE_MODULE_TAG 0x484d4f44U
 #define HARDWARE_DEVICE_TAG 0x48444556U
 #define HWC_API_1_1         0x01010001U
+#define HWC_API_1_2         0x01020001U
 #define WC_HANDLE_MAGIC     0x57434742U
+#define HWC_MAX_HOST_LAYERS 24
 
 typedef struct { char magic[4]; uint32_t version, width, height, stride, format, frame_seq, flags; } wc_fb_hdr_t;
 typedef struct { int version, numFds, numInts; int fd; uint32_t magic, flags, size, offset, width, height, stride, format, owner_pid; uintptr_t base; } wc_handle_t;
@@ -161,12 +166,96 @@ static int hwc_prepare(hwc_composer_device_1_t *d, size_t n, hwc_display_content
 }
 static uint8_t *g_backbuf = NULL;
 static size_t g_backbuf_sz = 0;
+static int g_hwc_gl_fd = -1;
+static int g_hwc_api = 19;
+
+static int hwc_gl_conn(void) {
+    if (g_hwc_gl_fd >= 0) return g_hwc_gl_fd;
+    int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (s < 0) return -1;
+    struct sockaddr_un sa; memset(&sa, 0, sizeof(sa));
+    sa.sun_family = AF_UNIX; strncpy(sa.sun_path, WC_GL_SOCK_GUEST, sizeof(sa.sun_path) - 1);
+    if (connect(s, (struct sockaddr *)&sa, sizeof(sa)) < 0) { close(s); return -1; }
+    g_hwc_gl_fd = s;
+    return s;
+}
+
+static int hwc_rd_all(int fd, void *p, size_t n) {
+    uint8_t *b = (uint8_t *)p;
+    while (n > 0) { ssize_t r = read(fd, b, n); if (r <= 0) return -1; b += r; n -= (size_t)r; }
+    return 0;
+}
+
+static int hwc_compose_host(hwc_display_contents_1_t *dc) {
+    int fd = hwc_gl_conn();
+    if (fd < 0) return 0;
+    wc_hwc_layer_wire_t wl[HWC_MAX_HOST_LAYERS];
+    wc_hwc_rect_t wr[HWC_MAX_HOST_LAYERS * 8];
+    int fds[HWC_MAX_HOST_LAYERS];
+    uint32_t nl = 0, nr = 0;
+    for (size_t i = 0; i < dc->numHwLayers && nl < HWC_MAX_HOST_LAYERS; i++) {
+        hwc_layer_1_t *l = &dc->hwLayers[i];
+        if (l->compositionType != 1 || (l->flags & 1) || !l->handle) continue;
+        const wc_handle_t *wh = (const wc_handle_t *)l->handle;
+        if (wh->magic != WC_HANDLE_MAGIC || wh->fd < 0) continue;
+        wc_hwc_layer_wire_t *w = &wl[nl];
+        w->width = wh->width; w->height = wh->height; w->stride = wh->stride;
+        w->format = wh->format; w->size = wh->size;
+        w->transform = l->transform; w->blending = (uint32_t)l->blending;
+        w->plane_alpha = (g_hwc_api >= 19) ? l->planeAlpha : 255;
+        w->pad[0] = w->pad[1] = w->pad[2] = 0;
+        w->sx0 = l->sourceCrop.left; w->sy0 = l->sourceCrop.top;
+        w->sx1 = l->sourceCrop.right; w->sy1 = l->sourceCrop.bottom;
+        w->dx0 = l->displayFrame.left; w->dy0 = l->displayFrame.top;
+        w->dx1 = l->displayFrame.right; w->dy1 = l->displayFrame.bottom;
+        w->rect_off = nr; w->num_rects = 0;
+        if (l->rects && l->numRects > 0 && l->numRects <= 8 && nr + l->numRects <= HWC_MAX_HOST_LAYERS * 8) {
+            for (size_t r = 0; r < l->numRects; r++) {
+                wr[nr].left = l->rects[r].left; wr[nr].top = l->rects[r].top;
+                wr[nr].right = l->rects[r].right; wr[nr].bottom = l->rects[r].bottom;
+                nr++; w->num_rects++;
+            }
+        }
+        fds[nl++] = wh->fd;
+    }
+    uint32_t plen = 4 + nl * (uint32_t)sizeof(wc_hwc_layer_wire_t) + nr * (uint32_t)sizeof(wc_hwc_rect_t);
+    wc_gl_hdr_t hdr = { OP_HWC_COMPOSE, 0, plen };
+    struct iovec iov[4] = {
+        { &hdr, sizeof(hdr) }, { &nl, 4 },
+        { wl, nl * sizeof(wc_hwc_layer_wire_t) }, { wr, nr * sizeof(wc_hwc_rect_t) }
+    };
+    char cbuf[CMSG_SPACE(sizeof(int) * HWC_MAX_HOST_LAYERS)];
+    memset(cbuf, 0, sizeof(cbuf));
+    struct msghdr mh; memset(&mh, 0, sizeof(mh));
+    mh.msg_iov = iov; mh.msg_iovlen = nr ? 4 : (nl ? 3 : 2);
+    if (nl > 0) {
+        mh.msg_control = cbuf; mh.msg_controllen = CMSG_SPACE(sizeof(int) * nl);
+        struct cmsghdr *cm = CMSG_FIRSTHDR(&mh);
+        cm->cmsg_level = SOL_SOCKET; cm->cmsg_type = SCM_RIGHTS; cm->cmsg_len = CMSG_LEN(sizeof(int) * nl);
+        memcpy(CMSG_DATA(cm), fds, sizeof(int) * nl);
+    }
+    if (sendmsg(fd, &mh, MSG_NOSIGNAL) <= 0) { close(fd); g_hwc_gl_fd = -1; return 0; }
+    wc_gl_hdr_t rh; int32_t ok = 0;
+    if (hwc_rd_all(fd, &rh, sizeof(rh)) < 0 || (rh.len >= 4 && hwc_rd_all(fd, &ok, 4) < 0)) {
+        close(fd); g_hwc_gl_fd = -1; return 0;
+    }
+    return ok == 1;
+}
 
 static int hwc_set(hwc_composer_device_1_t *d, size_t n, hwc_display_contents_1_t **displays) {
     (void)d;
-    uint8_t *fb = hwc_fb();
     if (n > 0 && displays && displays[0]) {
         hwc_display_contents_1_t *dc = displays[0];
+        for (size_t i = 0; i < dc->numHwLayers; i++) {
+            hwc_layer_1_t *l = &dc->hwLayers[i];
+            if (l->acquireFenceFd >= 0) { close(l->acquireFenceFd); l->acquireFenceFd = -1; }
+            l->releaseFenceFd = -1;
+        }
+        if (hwc_compose_host(dc)) {
+            dc->retireFenceFd = -1;
+            return 0;
+        }
+        uint8_t *fb = hwc_fb();
         if (fb) {
             wc_fb_hdr_t *hdr = (wc_fb_hdr_t *)fb;
             uint8_t *pix = fb + sizeof(wc_fb_hdr_t);
@@ -189,8 +278,6 @@ static int hwc_set(hwc_composer_device_1_t *d, size_t n, hwc_display_contents_1_
             if (need_clear) memset(target, 0, fb_sz);
             for (size_t i = 0; i < dc->numHwLayers; i++) {
                 hwc_layer_1_t *l = &dc->hwLayers[i];
-                if (l->acquireFenceFd >= 0) { close(l->acquireFenceFd); l->acquireFenceFd = -1; }
-                l->releaseFenceFd = -1;
                 if (l->compositionType == 1 && !(l->flags & 1) && l->handle) hwc_blit_layer(target, hdr->width, hdr->height, l);
             }
             if (target != pix) memcpy(pix, target, fb_sz);
@@ -235,8 +322,11 @@ static int hwc_get_attrs(hwc_composer_device_1_t *d, int disp, uint32_t cfg, con
 static int hwc_close(hw_device_t *dev) { free(dev); return 0; }
 static int hwc_open(const hw_module_t *m, const char *id, hw_device_t **dev) {
     if (!id || strcmp(id, "composer") != 0) return -EINVAL;
+    const char *ae = getenv("WAYCLASSIC_API");
+    g_hwc_api = (ae && atoi(ae) > 0) ? atoi(ae) : 16;
     hwc_composer_device_1_t *c = calloc(1, sizeof(*c));
-    c->common.tag = HARDWARE_DEVICE_TAG; c->common.version = HWC_API_1_1;
+    c->common.tag = HARDWARE_DEVICE_TAG;
+    c->common.version = (g_hwc_api >= 19) ? HWC_API_1_2 : HWC_API_1_1;
     c->common.module = (hw_module_t *)m; c->common.close = hwc_close;
     c->prepare = hwc_prepare; c->set = hwc_set; c->eventControl = hwc_event_ctrl;
     c->blank = hwc_blank; c->query = hwc_query; c->registerProcs = hwc_reg_procs;

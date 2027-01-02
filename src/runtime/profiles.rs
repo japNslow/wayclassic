@@ -32,10 +32,11 @@ pub fn detect_family(meta: &ImageMeta, props: &BTreeMap<String, String>) -> RomF
 
 pub fn apply_profile_props(family: RomFamily, api: u32, props: &mut BTreeMap<String, String>) {
     let (gles_flag, gles_ver) = if api >= 18 { ("1", "131072") } else { ("0", "65536") };
+    let low_ram = if api >= 19 { "false" } else { "true" };
     for (k, v) in [
         ("ro.kernel.qemu", "1"), ("ro.kernel.qemu.gles", gles_flag), ("ro.debuggable", "1"),
         ("ro.opengles.version", gles_ver), ("ro.hardware.gralloc", "default"),
-        ("ro.config.low_ram", "true"), ("config.disable_atlas", "true"),
+        ("ro.config.low_ram", low_ram), ("config.disable_atlas", "true"),
         ("persist.sys.ui.hw", "false"), ("ro.setupwizard.mode", "DISABLED"),
         ("service.bootanim.exit", "0"), ("debug.sf.nobootanimation", "0"),
         ("net.dns1", "8.8.8.8"), ("net.dns2", "1.1.1.1"), ("net.rmnet0.dns1", "8.8.8.8"),
@@ -61,7 +62,11 @@ pub fn apply_profile_props(family: RomFamily, api: u32, props: &mut BTreeMap<Str
         props.insert("persist.sys.shutdown.mode".into(), "normal".into());
     }
     if family == RomFamily::TouchWiz {
-        for (k, v) in [("ro.tvout.enable", "false"), ("ro.SecEDS.enable", "false"), ("ro.sf.lcd_density", "320")] {
+        for (k, v) in [
+            ("ro.tvout.enable", "false"), ("ro.SecEDS.enable", "false"), ("ro.sf.lcd_density", "320"),
+            ("windowsmgr.max_events_per_sec", "120"), ("persist.sys.scrollingcache", "3"),
+            ("dalvik.vm.heapgrowthlimit", "96m"), ("dalvik.vm.heapsize", "256m"),
+        ] {
             props.insert(k.into(), v.into());
         }
     }
@@ -71,11 +76,28 @@ pub fn profile_park_apks(family: RomFamily) -> &'static [&'static str] {
     match family {
         RomFamily::TouchWiz => &[
             "GmsCore.apk", "GoogleServicesFramework.apk", "GooglePartnerSetup.apk", "Velvet.apk",
-            "S-Voice_Android_phone.apk", "SetupWizard.apk",
-            "SecSetupWizard2013.apk", "SecSetupWizard2013.odex",
-            "FmmDM.apk", "FmmDM.odex", "FmmDS.apk", "FmmDS.odex",
-            "com.qualcomm.location.apk", "com.qualcomm.location.odex",
-            "AccuweatherPhone2013.apk", "AccuweatherPhone2013.odex",
+            "S-Voice_Android_phone.apk", "SetupWizard.apk", "SecSetupWizard2013.apk",
+            "FmmDM.apk", "FmmDS.apk", "com.qualcomm.location.apk", "AccuweatherPhone2013.apk",
+            "SysScope.apk", "SecFactoryPhoneTest.apk", "SecExchange.apk",
+            "KNOXAgent.apk", "KLMSAgent.apk", "ELMAgent.apk", "FixmoISA.apk", "MDMApp.apk",
+            "EnterprisePermissions.apk", "EdmSimPinService.apk", "EdmVpnServices.apk", "SecurityProviderSEC.apk",
+            "SyncmlDM.apk", "LocalFOTA.apk", "FotaClient.apk", "wssyncmlnps.apk", "SPPPushClient_Prod.apk",
+            "SamsungApps.apk", "SSuggest_J_DeviceOnly.apk", "Samsungservice.apk", "SamsungLink18.apk",
+            "SamsungContentsAgent.apk", "CloudAgent.apk", "ContextProvider_H.apk", "intelligenceservice_1.0_alpha1.apk",
+            "GearManagerStub.apk", "GroupPlay_25.apk", "ChatON_MARKET.apk", "Flipboard.apk", "Dropbox.apk", "DropboxOOBE.apk",
+            "AllshareControlShare.apk", "AllshareFileShare.apk", "AllshareFileShareClient.apk",
+            "AllshareFileShareServer.apk", "AllshareMediaServer.apk", "AllshareMediaShare.apk",
+            "sCloudBackupApp.apk", "sCloudBackupProvider.apk", "sCloudDataRelay.apk", "sCloudDataSync.apk",
+            "sCloudQuotaApp.apk", "sCloudSyncCalendar.apk", "sCloudSyncContacts.apk", "sCloudSyncSBrowser.apk",
+            "sCloudSyncSNote3.apk", "sCloudSyncSNote.apk",
+            "AutomationTest_FB.apk", "DeviceTest.apk", "HwModuleTest.apk", "WlanTest.apk",
+            "serviceModeApp_FB.apk", "ServiceModeApp_RIL.apk", "TcpdumpService.apk", "SilentLog.apk",
+            "MobileTrackerEngineTwo.apk", "DSMForwarding.apk", "DSMLawmo.apk", "Nfc.apk", "Bluetooth.apk",
+            "BluetoothTest.apk", "SmartcardService.apk", "SmartcardManager.apk", "PageBuddyNotiSvc2.apk",
+            "SViewCoverService.apk", "SamsungTTS.apk", "GoogleTTS.apk", "Hangouts.apk", "Gmail2.apk",
+            "Drive.apk", "Books.apk", "GMS_Maps.apk", "PlayGames.apk", "PlusOne.apk", "Magazines.apk",
+            "Music2.apk", "Videos.apk", "Street.apk", "GoogleBackupTransport.apk", "GoogleLoginService.apk",
+            "GoogleFeedback.apk", "ConfigUpdater.apk", "Phonesky.apk",
         ],
         RomFamily::HtcSense => &["SetupWizard.apk", "HTCSetupWizard.apk", "HtcLockScreen.apk", "Idlescreen_Base.apk", "IdleScreen_Stock.apk"],
         RomFamily::Xperia => &[

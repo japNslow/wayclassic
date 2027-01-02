@@ -147,13 +147,14 @@ pub fn spawn_audio_server(audio_bin: &Path, sock_path: &Path) -> io::Result<Chil
 }
 
 /// Launch the host GLES 2.0 Mesa server (`wayclassic-gl`) forced onto Intel/AMD Mesa iGPU.
-pub fn spawn_gl_server(gl_bin: &Path, sock_path: &Path) -> io::Result<Child> {
+pub fn spawn_gl_server(gl_bin: &Path, sock_path: &Path, fb_path: &Path) -> io::Result<Child> {
     Command::new(gl_bin)
         .arg(sock_path)
+        .arg(fb_path)
         .env_remove("__NV_PRIME_RENDER_OFFLOAD")
         .env_remove("__VK_LAYER_NV_optimus")
         .env_remove("DRI_PRIME")
-        .env("MESA_LOADER_DRIVER_OVERRIDE", "iris")
+        .env_remove("MESA_LOADER_DRIVER_OVERRIDE")
         .env("__GLX_VENDOR_LIBRARY_NAME", "mesa")
         .env("__EGL_VENDOR_LIBRARY_FILENAMES", "/usr/share/glvnd/egl_vendor.d/50_mesa.json")
         .spawn()

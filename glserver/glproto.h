@@ -19,6 +19,7 @@ enum {
     OP_EGL_SWAP_READ = 7,
     OP_EGL_RESIZE_SURF = 8,
     OP_EGL_SWAP_FD = 9,
+    OP_HWC_COMPOSE = 10,
 
     OP_GL_VIEWPORT = 16,
     OP_GL_SCISSOR = 17,
@@ -85,3 +86,13 @@ enum {
     OP_GL_STENCIL_OP = 84,
     OP_GL_STENCIL_MASK = 85,
 };
+
+typedef struct { int32_t left, top, right, bottom; } __attribute__((packed)) wc_hwc_rect_t;
+typedef struct {
+    uint32_t width, height, stride, format, size;
+    uint32_t transform, blending;
+    uint8_t plane_alpha, pad[3];
+    int32_t sx0, sy0, sx1, sy1;
+    int32_t dx0, dy0, dx1, dy1;
+    uint32_t num_rects, rect_off;
+} __attribute__((packed)) wc_hwc_layer_wire_t;

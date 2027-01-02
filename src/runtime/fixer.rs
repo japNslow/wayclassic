@@ -126,6 +126,18 @@ fn setup_virtual_sysfs(root: &Path) -> io::Result<()> {
         ("sys/class/power_supply/battery/temp", "250\n"),
         ("sys/class/power_supply/battery/batt_temp", "250\n"),
         ("sys/class/power_supply/battery/technology", "Li-ion\n"),
+        ("sys/class/net/lo/ifindex", "1\n"),
+        ("sys/class/net/lo/mtu", "65536\n"),
+        ("sys/class/net/lo/flags", "0x49\n"),
+        ("sys/class/net/lo/address", "00:00:00:00:00:00\n"),
+        ("sys/class/net/lo/operstate", "unknown\n"),
+        ("sys/class/net/lo/type", "772\n"),
+        ("sys/class/net/rmnet0/ifindex", "2\n"),
+        ("sys/class/net/rmnet0/mtu", "1500\n"),
+        ("sys/class/net/rmnet0/flags", "0x1043\n"),
+        ("sys/class/net/rmnet0/address", "02:00:00:00:00:01\n"),
+        ("sys/class/net/rmnet0/operstate", "up\n"),
+        ("sys/class/net/rmnet0/type", "1\n"),
     ];
     for (rel, val) in entries {
         let p = root.join(rel);
@@ -366,12 +378,18 @@ pub fn park_profile_apks(root: &Path, apks: &[&str]) -> io::Result<()> {
         let dir = root.join(rel);
         if !dir.is_dir() { continue; }
         for name in apks {
-            let src = dir.join(name);
-            if src.exists() {
-                let dst = parked.join(format!("{}#{name}", rel.replace('/', "#")));
-                if !dst.exists() {
-                    if fs::rename(&src, &dst).is_err() { let _ = fs::copy(&src, &dst); let _ = fs::remove_file(&src); }
-                } else { let _ = fs::remove_file(&src); }
+            let mut candidates = vec![name.to_string()];
+            if let Some(stem) = name.strip_suffix(".apk") {
+                candidates.push(format!("{stem}.odex"));
+            }
+            for cname in candidates {
+                let src = dir.join(&cname);
+                if src.exists() {
+                    let dst = parked.join(format!("{}#{cname}", rel.replace('/', "#")));
+                    if !dst.exists() {
+                        if fs::rename(&src, &dst).is_err() { let _ = fs::copy(&src, &dst); let _ = fs::remove_file(&src); }
+                    } else { let _ = fs::remove_file(&src); }
+                }
             }
         }
     }

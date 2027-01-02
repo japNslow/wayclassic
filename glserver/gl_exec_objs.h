@@ -26,7 +26,7 @@ static int handle_gl_objs(gl_client_t *c, uint16_t op, const uint8_t *p, uint32_
         uint32_t kind = u32_at(p, 0), target = u32_at(p, 4), obj = u32_at(p, 8);
         if (kind == 1) { if (target == GL_ARRAY_BUFFER) c->cur_vbo = obj; glBindBuffer(target, obj); }
         else if (kind == 2) glBindTexture(target, obj);
-        else if (kind == 3) { GLuint fb = obj ? obj : c->cur_fbo; glBindFramebuffer(target, fb); }
+        else if (kind == 3) { c->guest_fbo = obj; GLuint fb = obj ? obj : c->cur_fbo; glBindFramebuffer(target, fb); }
         else if (kind == 4) glBindRenderbuffer(target, obj);
         return 0;
     }

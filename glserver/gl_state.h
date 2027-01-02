@@ -13,8 +13,9 @@
 
 #define MAX_SURFS 32
 #define MAX_ATTRS 16
+#define MAX_RX_FDS 24
 
-typedef struct { uint32_t id, w, h; GLuint fbo, color_tex, ds_rb; } gl_surf_t;
+typedef struct { uint32_t id, w, h, vp_init; GLuint fbo, color_tex, ds_rb; } gl_surf_t;
 typedef struct {
     int fd;
     EGLDisplay dpy;
@@ -22,28 +23,31 @@ typedef struct {
     EGLContext ctx;
     gl_surf_t surfs[MAX_SURFS];
     uint32_t next_surf, cur_surf;
-    GLuint cur_vbo, cur_fbo, client_vbo[MAX_ATTRS];
+    GLuint cur_vbo, cur_fbo, guest_fbo, client_vbo[MAX_ATTRS];
     uint8_t *swap_buf;
     size_t swap_cap;
 } gl_client_t;
 
-static int rd_hdr_fd(int fd, wc_gl_hdr_t *h, int *out_fd) {
-    *out_fd = -1;
+static int rd_hdr_fds(int fd, wc_gl_hdr_t *h, int *out_fds, int max_fds, int *out_nfds) {
+    *out_nfds = 0;
     uint8_t *p = (uint8_t *)h;
     size_t got = 0;
     while (got < sizeof(*h)) {
         struct iovec iov = { p + got, sizeof(*h) - got };
-        char cbuf[CMSG_SPACE(sizeof(int))];
+        char cbuf[CMSG_SPACE(sizeof(int) * MAX_RX_FDS)];
         struct msghdr mh; memset(&mh, 0, sizeof(mh));
         mh.msg_iov = &iov; mh.msg_iovlen = 1;
         mh.msg_control = cbuf; mh.msg_controllen = sizeof(cbuf);
         ssize_t r = recvmsg(fd, &mh, 0);
         if (r <= 0) return -1;
         for (struct cmsghdr *cm = CMSG_FIRSTHDR(&mh); cm; cm = CMSG_NXTHDR(&mh, cm)) {
-            if (cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS && cm->cmsg_len >= CMSG_LEN(sizeof(int))) {
-                int rfd = -1; memcpy(&rfd, CMSG_DATA(cm), sizeof(int));
-                if (*out_fd >= 0) close(*out_fd);
-                *out_fd = rfd;
+            if (cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS) {
+                int n = (int)((cm->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+                const int *rfds = (const int *)CMSG_DATA(cm);
+                for (int i = 0; i < n; i++) {
+                    if (*out_nfds < max_fds) out_fds[(*out_nfds)++] = rfds[i];
+                    else close(rfds[i]);
+                }
             }
         }
         got += (size_t)r;
@@ -78,7 +82,7 @@ static uint32_t surf_create(gl_client_t *c, uint32_t w, uint32_t h) {
     for (int i = 0; i < MAX_SURFS; i++) {
         if (c->surfs[i].id == 0) {
             gl_surf_t *s = &c->surfs[i];
-            s->id = ++c->next_surf; s->w = w; s->h = h;
+            s->id = ++c->next_surf; s->w = w; s->h = h; s->vp_init = 0;
             GLint pt = 0, prb = 0;
             glGetIntegerv(GL_TEXTURE_BINDING_2D, &pt);
             glGetIntegerv(GL_RENDERBUFFER_BINDING, &prb);

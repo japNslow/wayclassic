@@ -26,7 +26,7 @@ binderd:
 
 glserver:
 	@mkdir -p build
-	gcc -O2 -Wall -Wextra glserver/wayclassic_gl.c -o build/wayclassic-gl -lEGL -lGLESv2 -lpthread
+	gcc -O3 -Wall -Wextra glserver/wayclassic_gl.c -o build/wayclassic-gl -lEGL -lGLESv2 -lpthread
 
 guest:
 	@mkdir -p build/guest/arm build/guest/arm64
